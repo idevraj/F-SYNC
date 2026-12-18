@@ -595,17 +595,17 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
             : "grid-rows-[0fr] opacity-0 mb-0 pointer-events-none"
         }`}
       >
-        <div className="overflow-hidden">
+        <div className="min-h-0 overflow-hidden">
           {oversizedSuggestion && (
             <div className="rounded-2xl border border-cyan-300/40 bg-gradient-to-r from-cyan-950/60 via-sky-950/50 to-indigo-950/60 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-start sm:items-center gap-2.5 min-w-0">
                 <HardDrive className="h-4.5 w-4.5 shrink-0 text-cyan-300 mt-0.5 sm:mt-0" />
                 <div className="min-w-0">
-                  <p className="text-xs sm:text-sm font-bold text-white">
+                  <p className="text-xs sm:text-sm font-bold leading-snug text-white">
                     {formatBytes(oversizedSuggestion.totalBytes)} exceeds the 50 MB small-file limit
                   </p>
-                  <p className="text-[11px] font-medium text-cyan-200/80">
-                    Share 10 GB+ files directly using our Large File Transfer system.
+                  <p className="text-[11px] leading-snug font-medium text-cyan-200/80">
+                    Share 10 GB+ files in Large File Transfer.
                   </p>
                 </div>
               </div>
