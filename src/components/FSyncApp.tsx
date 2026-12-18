@@ -49,10 +49,10 @@ export function FSyncApp() {
       </div>
 
       {/* Main Content: Centered on Phone; Left-Panel / Right-Title on PC */}
-      <div className="relative z-10 mx-auto w-full max-w-md sm:max-w-xl lg:max-w-5xl flex flex-col lg:grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-center lg:gap-14">
+      <div className="relative z-10 mx-auto w-full max-w-md sm:max-w-xl lg:max-w-6xl flex flex-col lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] lg:items-center lg:gap-14">
         {/* Minimal Brand Title: Top-centered on Phone; Right-aligned on PC */}
         <header className="order-1 mb-5 sm:mb-8 lg:mb-0 lg:order-2 flex flex-col items-center text-center lg:items-end lg:text-right">
-          <h1 className="font-display text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent drop-shadow-[0_8px_30px_rgba(251,146,60,0.25)]">
+          <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent drop-shadow-[0_8px_30px_rgba(251,146,60,0.25)]">
             F-SYNC
           </h1>
           <p className="mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase">
