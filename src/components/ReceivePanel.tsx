@@ -86,6 +86,7 @@ export function ReceivePanel() {
   const [digits, setDigits] = useState<string[]>(["", "", "", ""]);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lookupAbortRef = useRef<AbortController | null>(null);
+  const warmedRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
@@ -134,7 +135,14 @@ export function ReceivePanel() {
     }
   }, []);
 
+  const warmConnection = useCallback(() => {
+    if (warmedRef.current) return;
+    warmedRef.current = true;
+    void fetch("/api/warmup").catch(() => {});
+  }, []);
+
   const handleDigitChange = (index: number, raw: string) => {
+    warmConnection();
     const clean = raw.replace(/\D/g, "");
     setError(null);
 
@@ -414,6 +422,7 @@ export function ReceivePanel() {
             pattern="[0-9]*"
             maxLength={4}
             value={digit}
+            onFocus={warmConnection}
             onChange={(e) => handleDigitChange(idx, e.target.value)}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             onPaste={handlePaste}

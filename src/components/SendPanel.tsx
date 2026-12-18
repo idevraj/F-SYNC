@@ -135,6 +135,7 @@ export function SendPanel() {
     }
 
     setSelectedFile(file);
+    void fetch("/api/warmup").catch(() => {});
   };
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
