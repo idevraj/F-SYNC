@@ -14,19 +14,28 @@ import {
   X,
 } from "lucide-react";
 import { MAX_FILE_SIZE_BYTES, formatBytes } from "@/lib/constants";
+import { MAX_FILES_PER_TRANSFER } from "@/lib/transfer-manifest";
 import { createSpeedTracker } from "@/lib/transfer-progress";
 import { CountdownRing } from "./CountdownRing";
 import { type ReelDirection, SlotDigitBubble } from "./SlotDigitBubble";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
+
+interface ActiveFileMeta {
+  name: string;
+  size: number;
+}
 
 interface ActiveTransfer {
   id: string;
   code: string;
   fileName: string;
   fileSize: number;
+  files?: ActiveFileMeta[];
   expiresAt: string;
   deleteToken: string;
 }
+
+type UploadItemStatus = "queued" | "uploading" | "done";
 
 const STORAGE_KEY = "fsync_active_transfer";
 
@@ -34,7 +43,6 @@ function pickRandomDirections(): [ReelDirection, ReelDirection, ReelDirection, R
   const dirs: ReelDirection[] = Array.from({ length: 4 }, () =>
     Math.random() >= 0.5 ? "down" : "up"
   );
-  // Guarantee at least one opposite direction so up-to-down and down-to-up mix visibly
   if (dirs.every((d) => d === dirs[0])) {
     const flipIdx = Math.floor(Math.random() * 4);
     dirs[flipIdx] = dirs[0] === "down" ? "up" : "down";
@@ -42,34 +50,32 @@ function pickRandomDirections(): [ReelDirection, ReelDirection, ReelDirection, R
   return dirs as [ReelDirection, ReelDirection, ReelDirection, ReelDirection];
 }
 
-function uploadToSignedUrlWithProgress(
+function uploadSingleFileToSignedUrl(
   signedUrl: string,
   file: File,
-  onProgress: (stats: TransferStats) => void
+  onFileBytesLoaded: (loadedBytes: number) => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl);
     xhr.setRequestHeader("x-upsert", "false");
 
-    const tracker = createSpeedTracker(file.size);
-
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable || event.total <= 0) return;
-      onProgress(tracker.sample(event.loaded, false));
+      onFileBytesLoaded(Math.min(event.loaded, file.size));
     };
 
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress(tracker.sample(file.size, true));
+        onFileBytesLoaded(file.size);
         resolve();
       } else {
-        reject(new Error(`Storage upload failed (${xhr.status}).`));
+        reject(new Error(`Storage upload failed for "${file.name}" (${xhr.status}).`));
       }
     };
 
     xhr.onerror = () => {
-      reject(new Error("Network error while uploading file to Supabase Storage."));
+      reject(new Error(`Network error while uploading "${file.name}".`));
     };
 
     const formData = new FormData();
@@ -81,9 +87,11 @@ function uploadToSignedUrlWithProgress(
 
 export function SendPanel() {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadStatuses, setUploadStatuses] = useState<UploadItemStatus[]>([]);
+  const [currentUploadIndex, setCurrentUploadIndex] = useState(0);
   const [uploadStats, setUploadStats] = useState<TransferStats>({
     percent: 0,
     loadedBytes: 0,
@@ -118,45 +126,78 @@ export function SendPanel() {
     }
   }, []);
 
-  const handleFilePick = (file: File | null) => {
+  const addFiles = (incoming: FileList | File[] | null) => {
     setError(null);
     setExpiredNotice(false);
-    if (!file) return;
+    if (!incoming) return;
 
-    if (file.size <= 0) {
-      setError("Empty files (0 bytes) cannot be transferred.");
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
+
+    for (const f of list) {
+      if (f.size <= 0) {
+        setError(`"${f.name}" is empty (0 bytes) and cannot be transferred.`);
+        return;
+      }
+    }
+
+    const merged = [...selectedFiles];
+    for (const f of list) {
+      const duplicate = merged.some(
+        (existing) =>
+          existing.name === f.name &&
+          existing.size === f.size &&
+          existing.lastModified === f.lastModified
+      );
+      if (!duplicate) {
+        merged.push(f);
+      }
+    }
+
+    if (merged.length > MAX_FILES_PER_TRANSFER) {
+      setError(`Maximum ${MAX_FILES_PER_TRANSFER} files can be shared under one code.`);
       return;
     }
 
-    if (file.size > MAX_FILE_SIZE_BYTES) {
+    const totalBytes = merged.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > MAX_FILE_SIZE_BYTES) {
       setError(
-        `File is ${formatBytes(file.size)}. Maximum free-tier size is ${formatBytes(MAX_FILE_SIZE_BYTES)}.`
+        `Total size is ${formatBytes(totalBytes)}. Maximum free-tier batch is ${formatBytes(MAX_FILE_SIZE_BYTES)}.`
       );
       return;
     }
 
-    setSelectedFile(file);
+    setSelectedFiles(merged);
     void fetch("/api/warmup").catch(() => {});
+  };
+
+  const removeFileAt = (idx: number) => {
+    setError(null);
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setIsDragging(false);
-    const file = event.dataTransfer.files?.[0] ?? null;
-    handleFilePick(file);
+    if (uploading) return;
+    addFiles(event.dataTransfer.files);
   };
 
+  const totalSelectedBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+
   const handleUpload = async () => {
-    if (!selectedFile || uploading) return;
+    if (selectedFiles.length === 0 || uploading) return;
 
     setReelDirections(pickRandomDirections());
     setSkipRollAnimation(false);
     setLockedReels(0);
     setUploading(true);
+    setCurrentUploadIndex(0);
+    setUploadStatuses(selectedFiles.map(() => "queued"));
     setUploadStats({
       percent: 0,
       loadedBytes: 0,
-      totalBytes: selectedFile.size,
+      totalBytes: totalSelectedBytes,
       speedBps: 0,
     });
     setError(null);
@@ -167,9 +208,11 @@ export function SendPanel() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          fileName: selectedFile.name,
-          fileSize: selectedFile.size,
-          mimeType: selectedFile.type || "application/octet-stream",
+          files: selectedFiles.map((f) => ({
+            fileName: f.name,
+            fileSize: f.size,
+            mimeType: f.type || "application/octet-stream",
+          })),
         }),
       });
 
@@ -178,11 +221,35 @@ export function SendPanel() {
         throw new Error(initData.error || "Failed to initialize transfer.");
       }
 
-      await uploadToSignedUrlWithProgress(
-        initData.signedUrl,
-        selectedFile,
-        setUploadStats
-      );
+      const signedFiles = initData.files as Array<{
+        index: number;
+        signedUrl: string;
+      }>;
+
+      const tracker = createSpeedTracker(totalSelectedBytes);
+      let completedBytes = 0;
+
+      // Upload files one by one sequentially under the same 4-digit code
+      for (let i = 0; i < selectedFiles.length; i++) {
+        const file = selectedFiles[i];
+        const signed = signedFiles[i];
+        setCurrentUploadIndex(i);
+        setUploadStatuses((prev) =>
+          prev.map((status, idx) => (idx === i ? "uploading" : status))
+        );
+
+        await uploadSingleFileToSignedUrl(signed.signedUrl, file, (fileLoaded) => {
+          const batchLoaded = completedBytes + fileLoaded;
+          const isFinal =
+            i === selectedFiles.length - 1 && fileLoaded >= file.size;
+          setUploadStats(tracker.sample(batchLoaded, isFinal));
+        });
+
+        completedBytes += file.size;
+        setUploadStatuses((prev) =>
+          prev.map((status, idx) => (idx === i ? "done" : status))
+        );
+      }
 
       const confirmRes = await fetch("/api/transfers/confirm", {
         method: "POST",
@@ -203,12 +270,13 @@ export function SendPanel() {
         code: confirmData.code,
         fileName: confirmData.fileName,
         fileSize: confirmData.fileSize,
+        files: selectedFiles.map((f) => ({ name: f.name, size: f.size })),
         expiresAt: confirmData.expiresAt,
         deleteToken: initData.deleteToken,
       };
 
       setActiveTransfer(transfer);
-      setSelectedFile(null);
+      setSelectedFiles([]);
       try {
         sessionStorage.setItem(STORAGE_KEY, JSON.stringify(transfer));
       } catch {
@@ -267,20 +335,28 @@ export function SendPanel() {
     setLockedReels((prev) => Math.min(4, prev + 1));
   }, []);
 
-  if (uploading && selectedFile && !activeTransfer) {
+  if (uploading && selectedFiles.length > 0 && !activeTransfer) {
+    const activeFile = selectedFiles[currentUploadIndex] ?? selectedFiles[0];
+    const progressLabel =
+      selectedFiles.length > 1
+        ? `F-SYNC Airline (${currentUploadIndex + 1}/${selectedFiles.length}) is taking off...`
+        : "F-SYNC Airline is taking off...";
+
     return (
-      <div className="smooth-stage-enter space-y-6">
-        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
+      <div className="smooth-stage-enter space-y-5">
+        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
               <FileIcon className="h-5 w-5 text-amber-200" />
             </div>
             <div className="min-w-0">
               <p className="truncate font-semibold text-white text-sm sm:text-base">
-                {selectedFile.name}
+                {activeFile.name}
               </p>
               <p className="text-xs font-medium text-white/55">
-                {formatBytes(selectedFile.size)} • F-SYNC Airline is taking off
+                {selectedFiles.length > 1
+                  ? `File ${currentUploadIndex + 1} of ${selectedFiles.length} • ${formatBytes(totalSelectedBytes)}`
+                  : `${formatBytes(activeFile.size)} • F-SYNC Airline is taking off`}
               </p>
             </div>
           </div>
@@ -291,7 +367,7 @@ export function SendPanel() {
           </span>
         </div>
 
-        <div className="smooth-item-2 text-center space-y-4 py-1">
+        <div className="smooth-item-2 text-center space-y-3 py-1">
           <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             Generating 4-Digit Code
           </p>
@@ -308,9 +384,36 @@ export function SendPanel() {
           </div>
         </div>
 
+        {selectedFiles.length > 1 && (
+          <div className="glass-subcard rounded-2xl p-3 max-h-28 overflow-y-auto space-y-1.5">
+            {selectedFiles.map((file, idx) => {
+              const st = uploadStatuses[idx] ?? "queued";
+              return (
+                <div
+                  key={`${file.name}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-xs"
+                >
+                  <span className="truncate text-white/80 font-medium">{file.name}</span>
+                  <span
+                    className={`shrink-0 font-mono text-[10px] font-bold uppercase ${
+                      st === "done"
+                        ? "text-emerald-300"
+                        : st === "uploading"
+                          ? "text-amber-200"
+                          : "text-white/40"
+                    }`}
+                  >
+                    {st === "done" ? "Done" : st === "uploading" ? "Sending" : "Queued"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <div className="smooth-item-3">
           <TransferProgressBar
-            label="F-SYNC Airline is taking off..."
+            label={progressLabel}
             stats={uploadStats}
             variant="upload"
           />
@@ -322,41 +425,67 @@ export function SendPanel() {
   if (activeTransfer) {
     const digits = activeTransfer.code.split("");
     const allLocked = skipRollAnimation || lockedReels >= 4;
+    const bundleFiles = activeTransfer.files ?? [
+      { name: activeTransfer.fileName, size: activeTransfer.fileSize },
+    ];
+    const headerTitle =
+      bundleFiles.length > 1
+        ? `${bundleFiles.length} files shared`
+        : activeTransfer.fileName;
+
     return (
-      <div className="smooth-stage-enter space-y-6">
-        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
-              <FileIcon className="h-5 w-5 text-amber-200" />
+      <div className="smooth-stage-enter space-y-5">
+        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
+                <FileIcon className="h-5 w-5 text-amber-200" />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate font-semibold text-white text-sm sm:text-base">
+                  {headerTitle}
+                </p>
+                <p className="text-xs font-medium text-white/55">
+                  {formatBytes(activeTransfer.fileSize)} •{" "}
+                  {allLocked ? "Ready to receive" : "Locking 4-digit PIN..."}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <p className="truncate font-semibold text-white text-sm sm:text-base">
-                {activeTransfer.fileName}
-              </p>
-              <p className="text-xs font-medium text-white/55">
-                {formatBytes(activeTransfer.fileSize)} •{" "}
-                {allLocked ? "Ready to receive" : "Locking 4-digit PIN..."}
-              </p>
-            </div>
+
+            <span
+              className={`shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold tracking-wider uppercase transition-colors ${
+                allLocked
+                  ? "bg-emerald-400/15 border-emerald-300/25 text-emerald-200"
+                  : "bg-amber-400/15 border-amber-300/25 text-amber-200"
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full animate-pulse ${
+                  allLocked ? "bg-emerald-300" : "bg-amber-300"
+                }`}
+              />
+              {allLocked ? "Live" : "Locking"}
+            </span>
           </div>
 
-          <span
-            className={`shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold tracking-wider uppercase transition-colors ${
-              allLocked
-                ? "bg-emerald-400/15 border-emerald-300/25 text-emerald-200"
-                : "bg-amber-400/15 border-amber-300/25 text-amber-200"
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full animate-pulse ${
-                allLocked ? "bg-emerald-300" : "bg-amber-300"
-              }`}
-            />
-            {allLocked ? "Live" : "Locking"}
-          </span>
+          {bundleFiles.length > 1 && (
+            <div className="border-t border-white/10 pt-2.5 max-h-24 overflow-y-auto space-y-1">
+              {bundleFiles.map((bf, i) => (
+                <div
+                  key={`${bf.name}-${i}`}
+                  className="flex items-center justify-between gap-2 text-[11px] text-white/70"
+                >
+                  <span className="truncate">{bf.name}</span>
+                  <span className="shrink-0 font-mono text-white/45">
+                    {formatBytes(bf.size)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
-        <div className="smooth-item-2 text-center space-y-4 py-2">
+        <div className="smooth-item-2 text-center space-y-4 py-1">
           <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             {allLocked ? "Share This 4-Digit Code" : "Locking 4-Digit Code..."}
           </p>
@@ -464,7 +593,7 @@ export function SendPanel() {
         }}
         onDragLeave={() => setIsDragging(false)}
         onDrop={handleDrop}
-        className={`group relative cursor-pointer rounded-2xl sm:rounded-3xl border-2 border-dashed p-5 sm:p-10 text-center transition-all duration-300 active:scale-[0.99] ${
+        className={`group relative cursor-pointer rounded-2xl sm:rounded-3xl border-2 border-dashed p-5 sm:p-9 text-center transition-all duration-300 active:scale-[0.99] ${
           isDragging
             ? "border-amber-300/80 bg-amber-400/12 scale-[1.01]"
             : "border-white/20 bg-white/[0.03] hover:border-amber-200/45 hover:bg-white/[0.06]"
@@ -473,8 +602,12 @@ export function SendPanel() {
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           className="hidden"
-          onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = "";
+          }}
           disabled={uploading}
         />
 
@@ -483,86 +616,84 @@ export function SendPanel() {
         </div>
 
         <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white">
-          Drop file here
+          {selectedFiles.length > 0 ? "Add more files" : "Drop files here"}
         </p>
         <p className="mt-1 text-xs sm:text-sm font-medium text-white/50">
-          Max {formatBytes(MAX_FILE_SIZE_BYTES)}
+          Single or multiple • Max {formatBytes(MAX_FILE_SIZE_BYTES)}
         </p>
       </div>
 
-      {/* Smoothly expanding selected-file preview so Send button never jumps */}
+      {/* Smoothly expanding selected-files list so Send button glides cleanly */}
       <div
-        aria-hidden={!selectedFile}
+        aria-hidden={selectedFiles.length === 0}
         className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          selectedFile ? "grid-rows-[1fr] opacity-100 mt-5" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+          selectedFiles.length > 0
+            ? "grid-rows-[1fr] opacity-100 mt-4"
+            : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
         }`}
       >
         <div className="overflow-hidden">
-          {selectedFile && (
-            <div className="glass-subcard rounded-2xl p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 border border-white/15">
-                  <FileIcon className="h-4.5 w-4.5 text-amber-200" />
-                </div>
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-white">{selectedFile.name}</p>
-                  <p className="text-xs font-medium text-white/55">
-                    {formatBytes(selectedFile.size)}
-                  </p>
-                </div>
-              </div>
-
-              {!uploading && (
+          {selectedFiles.length > 0 && (
+            <div className="glass-subcard rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-bold tracking-wider text-white/60 uppercase px-1">
+                <span>
+                  {selectedFiles.length} {selectedFiles.length === 1 ? "file" : "files"} •{" "}
+                  <span className="text-amber-200 font-mono">
+                    {formatBytes(totalSelectedBytes)}
+                  </span>
+                </span>
                 <button
                   type="button"
-                  onClick={() => setSelectedFile(null)}
-                  className="rounded-lg p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
-                  aria-label="Remove file"
+                  onClick={() => setSelectedFiles([])}
+                  className="text-rose-300/80 hover:text-rose-200 transition"
                 >
-                  <X className="h-4 w-4" />
+                  Clear all
                 </button>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
+              </div>
 
-      {/* Smoothly expanding upload bar */}
-      <div
-        aria-hidden={!uploading}
-        className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          uploading ? "grid-rows-[1fr] opacity-100 mt-5" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
-        }`}
-      >
-        <div className="overflow-hidden">
-          {uploading && (
-            <TransferProgressBar
-              label="F-SYNC Airline is taking off..."
-              stats={uploadStats}
-              variant="upload"
-            />
+              <div className="max-h-36 overflow-y-auto space-y-1.5 pr-0.5">
+                {selectedFiles.map((file, idx) => (
+                  <div
+                    key={`${file.name}-${file.size}-${idx}`}
+                    className="flex items-center justify-between gap-2.5 rounded-xl bg-white/[0.04] border border-white/8 px-3 py-2"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileIcon className="h-4 w-4 shrink-0 text-amber-200" />
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-white">{file.name}</p>
+                        <p className="text-[10px] font-medium text-white/50">
+                          {formatBytes(file.size)}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => removeFileAt(idx)}
+                      className="rounded-lg p-1 text-white/50 transition hover:bg-white/10 hover:text-white"
+                      aria-label={`Remove ${file.name}`}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
         </div>
       </div>
 
       <button
         type="button"
-        disabled={!selectedFile || uploading}
+        disabled={selectedFiles.length === 0 || uploading}
         onClick={handleUpload}
         className="mt-5 w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="relative z-10 flex items-center justify-center gap-2">
-          {uploading ? (
-            <>
-              <Loader2 className="h-5 w-5 animate-spin" />
-              <span>Sending...</span>
-            </>
-          ) : (
-            <>
-              <Send className="h-5 w-5" />
-              <span>Send</span>
-            </>
-          )}
+          <Send className="h-5 w-5" />
+          <span>
+            {selectedFiles.length > 1 ? `Send (${selectedFiles.length} files)` : "Send"}
+          </span>
         </span>
       </button>
     </div>

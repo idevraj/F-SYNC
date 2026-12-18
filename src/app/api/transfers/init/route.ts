@@ -5,11 +5,20 @@ import { cleanupExpiredTransfers, sanitizeFileName } from "@/lib/cleanup";
 import { EXPIRY_MS, MAX_FILE_SIZE_BYTES, STORAGE_BUCKET, formatBytes } from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import {
+  MAX_FILES_PER_TRANSFER,
+  type ManifestFileEntry,
+  serializeTransferStorage,
+} from "@/lib/transfer-manifest";
 
-interface InitBody {
+interface RawFileInput {
   fileName?: unknown;
   fileSize?: unknown;
   mimeType?: unknown;
+}
+
+interface InitBody extends RawFileInput {
+  files?: unknown;
 }
 
 function generateFourDigitCode(): string {
@@ -18,7 +27,40 @@ function generateFourDigitCode(): string {
 
 function toAsciiStorageKey(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9._-]/g, "_");
-  return clean.slice(0, 120) || "file";
+  return clean.slice(0, 110) || "file";
+}
+
+function parseInputFiles(body: InitBody | null): Array<{
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+}> | null {
+  if (!body) return null;
+
+  const rawList: RawFileInput[] = Array.isArray(body.files)
+    ? (body.files as RawFileInput[])
+    : typeof body.fileName === "string" && typeof body.fileSize === "number"
+      ? [{ fileName: body.fileName, fileSize: body.fileSize, mimeType: body.mimeType }]
+      : [];
+
+  if (rawList.length === 0) return null;
+
+  const normalized: Array<{ fileName: string; fileSize: number; mimeType: string }> = [];
+  for (const item of rawList) {
+    if (!item || typeof item.fileName !== "string" || typeof item.fileSize !== "number") {
+      return null;
+    }
+    const fileName = sanitizeFileName(item.fileName);
+    const fileSize = Math.floor(item.fileSize);
+    const mimeType =
+      typeof item.mimeType === "string" && item.mimeType.trim()
+        ? item.mimeType.trim().slice(0, 120)
+        : "application/octet-stream";
+
+    normalized.push({ fileName, fileSize, mimeType });
+  }
+
+  return normalized;
 }
 
 export async function POST(request: Request) {
@@ -33,24 +75,33 @@ export async function POST(request: Request) {
     }
 
     const body = (await request.json().catch(() => null)) as InitBody | null;
-    if (!body || typeof body.fileName !== "string" || typeof body.fileSize !== "number") {
+    const files = parseInputFiles(body);
+
+    if (!files || files.length === 0) {
       return NextResponse.json({ error: "Invalid upload metadata." }, { status: 400 });
     }
 
-    const fileName = sanitizeFileName(body.fileName);
-    const fileSize = Math.floor(body.fileSize);
-    const mimeType =
-      typeof body.mimeType === "string" && body.mimeType.trim()
-        ? body.mimeType.trim().slice(0, 120)
-        : "application/octet-stream";
-
-    if (!Number.isFinite(fileSize) || fileSize <= 0) {
-      return NextResponse.json({ error: "File cannot be empty." }, { status: 400 });
+    if (files.length > MAX_FILES_PER_TRANSFER) {
+      return NextResponse.json(
+        { error: `You can share up to ${MAX_FILES_PER_TRANSFER} files under one code.` },
+        { status: 400 }
+      );
     }
 
-    if (fileSize > MAX_FILE_SIZE_BYTES) {
+    let totalSize = 0;
+    for (const f of files) {
+      if (!Number.isFinite(f.fileSize) || f.fileSize <= 0) {
+        return NextResponse.json(
+          { error: `File "${f.fileName}" cannot be empty.` },
+          { status: 400 }
+        );
+      }
+      totalSize += f.fileSize;
+    }
+
+    if (totalSize > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
-        { error: `File exceeds the ${formatBytes(MAX_FILE_SIZE_BYTES)} free-tier limit.` },
+        { error: `Total size exceeds the ${formatBytes(MAX_FILE_SIZE_BYTES)} free-tier limit.` },
         { status: 413 }
       );
     }
@@ -58,7 +109,22 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const deleteToken = crypto.randomBytes(24).toString("hex");
     const expiresAt = new Date(Date.now() + EXPIRY_MS).toISOString();
-    const storagePath = `${crypto.randomUUID()}/${toAsciiStorageKey(fileName)}`;
+    const batchId = crypto.randomUUID();
+
+    const entries: ManifestFileEntry[] = files.map((f, idx) => ({
+      name: f.fileName,
+      size: f.fileSize,
+      mimeType: f.mimeType,
+      storagePath: `${batchId}/${idx}-${toAsciiStorageKey(f.fileName)}`,
+    }));
+
+    const summaryName =
+      entries.length === 1
+        ? entries[0].name
+        : `${entries.length} files (${entries[0].name})`;
+    const summaryMime =
+      entries.length === 1 ? entries[0].mimeType : "application/x-fsync-bundle";
+    const storageField = serializeTransferStorage(entries);
 
     const insertRow = async () => {
       let cleanedOnCollision = false;
@@ -68,15 +134,15 @@ export async function POST(request: Request) {
           .from("transfers")
           .insert({
             code,
-            file_name: fileName,
-            file_size: fileSize,
-            mime_type: mimeType,
-            storage_path: storagePath,
+            file_name: summaryName,
+            file_size: totalSize,
+            mime_type: summaryMime,
+            storage_path: storageField,
             delete_token: deleteToken,
             uploaded: false,
             expires_at: expiresAt,
           })
-          .select("id, code, storage_path, expires_at")
+          .select("id, code, expires_at")
           .single();
 
         if (!error && data) {
@@ -95,10 +161,13 @@ export async function POST(request: Request) {
       return null;
     };
 
-    // Run DB insert and signed upload URL generation in parallel to cut startup latency
-    const [inserted, signedResult] = await Promise.all([
+    const [inserted, signedResults] = await Promise.all([
       insertRow(),
-      supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(storagePath),
+      Promise.all(
+        entries.map((entry) =>
+          supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(entry.storagePath)
+        )
+      ),
     ]);
 
     if (!inserted) {
@@ -108,13 +177,24 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: signedData, error: signError } = signedResult;
-    if (signError || !signedData) {
-      await supabase.from("transfers").delete().eq("id", inserted.id);
-      throw signError ?? new Error("Failed to create signed upload URL.");
+    const signedFiles = [];
+    for (let i = 0; i < entries.length; i++) {
+      const res = signedResults[i];
+      if (res.error || !res.data) {
+        await supabase.from("transfers").delete().eq("id", inserted.id);
+        throw res.error ?? new Error("Failed to create signed upload URL.");
+      }
+      signedFiles.push({
+        index: i,
+        fileName: entries[i].name,
+        fileSize: entries[i].size,
+        mimeType: entries[i].mimeType,
+        signedUrl: res.data.signedUrl,
+        token: res.data.token,
+        path: res.data.path,
+      });
     }
 
-    // Run expired cleanup asynchronously after responding
     after(async () => {
       await cleanupExpiredTransfers(supabase).catch(() => {});
     });
@@ -122,9 +202,10 @@ export async function POST(request: Request) {
     return NextResponse.json({
       id: inserted.id,
       code: inserted.code,
-      signedUrl: signedData.signedUrl,
-      token: signedData.token,
-      path: signedData.path,
+      signedUrl: signedFiles[0].signedUrl,
+      token: signedFiles[0].token,
+      path: signedFiles[0].path,
+      files: signedFiles,
       deleteToken,
       expiresAt: inserted.expires_at,
     });

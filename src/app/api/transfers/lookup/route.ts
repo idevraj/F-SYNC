@@ -3,6 +3,7 @@ import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, deleteTransferRecord } from "@/lib/cleanup";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { parseTransferFiles } from "@/lib/transfer-manifest";
 
 interface LookupBody {
   code?: unknown;
@@ -28,7 +29,6 @@ export async function POST(request: Request) {
 
     const supabase = getSupabaseAdmin();
 
-    // Query immediately by indexed (code, uploaded) without blocking on background cleanup
     const { data, error } = await supabase
       .from("transfers")
       .select("id, code, file_name, file_size, mime_type, storage_path, expires_at, download_count")
@@ -65,6 +65,8 @@ export async function POST(request: Request) {
       await cleanupExpiredTransfers(supabase).catch(() => {});
     });
 
+    const parsedFiles = parseTransferFiles(data);
+
     return NextResponse.json({
       code: data.code,
       fileName: data.file_name,
@@ -72,6 +74,12 @@ export async function POST(request: Request) {
       mimeType: data.mime_type,
       expiresAt: data.expires_at,
       downloadCount: data.download_count,
+      files: parsedFiles.map((f, index) => ({
+        index,
+        fileName: f.name,
+        fileSize: f.size,
+        mimeType: f.mimeType,
+      })),
     });
   } catch (error) {
     return handleApiError(error, "Could not look up 4-digit code.");

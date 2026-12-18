@@ -4,6 +4,7 @@ import { deleteTransferRecord } from "@/lib/cleanup";
 import { STORAGE_BUCKET } from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { parseTransferFiles } from "@/lib/transfer-manifest";
 
 interface DownloadBody {
   code?: unknown;
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase
       .from("transfers")
-      .select("id, file_name, file_size, storage_path, expires_at, download_count")
+      .select("id, file_name, file_size, mime_type, storage_path, expires_at, download_count")
       .eq("code", code)
       .eq("uploaded", true)
       .maybeSingle();
@@ -54,14 +55,29 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: signedUrlData, error: signError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUrl(data.storage_path, 60, {
-        download: data.file_name,
-      });
+    const parsedFiles = parseTransferFiles(data);
 
-    if (signError || !signedUrlData?.signedUrl) {
-      throw signError ?? new Error("Failed to generate signed download link.");
+    const signedResults = await Promise.all(
+      parsedFiles.map((file) =>
+        supabase.storage.from(STORAGE_BUCKET).createSignedUrl(file.storagePath, 60, {
+          download: file.name,
+        })
+      )
+    );
+
+    const downloadFiles = [];
+    for (let i = 0; i < parsedFiles.length; i++) {
+      const signed = signedResults[i];
+      if (signed.error || !signed.data?.signedUrl) {
+        throw signed.error ?? new Error("Failed to generate signed download link.");
+      }
+      downloadFiles.push({
+        index: i,
+        fileName: parsedFiles[i].name,
+        fileSize: parsedFiles[i].size,
+        mimeType: parsedFiles[i].mimeType,
+        downloadUrl: signed.data.signedUrl,
+      });
     }
 
     const nextCount = (data.download_count ?? 0) + 1;
@@ -71,11 +87,12 @@ export async function POST(request: Request) {
       .eq("id", data.id);
 
     return NextResponse.json({
-      downloadUrl: signedUrlData.signedUrl,
+      downloadUrl: downloadFiles[0].downloadUrl,
       fileName: data.file_name,
       fileSize: data.file_size,
       expiresAt: data.expires_at,
       downloadCount: nextCount,
+      files: downloadFiles,
     });
   } catch (error) {
     return handleApiError(error, "Could not prepare file download.");

@@ -17,6 +17,13 @@ import { createSpeedTracker } from "@/lib/transfer-progress";
 import { CountdownRing } from "./CountdownRing";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
 
+interface RemoteFileEntry {
+  index: number;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+}
+
 interface FoundTransfer {
   code: string;
   fileName: string;
@@ -24,7 +31,10 @@ interface FoundTransfer {
   mimeType: string;
   expiresAt: string;
   downloadCount: number;
+  files: RemoteFileEntry[];
 }
+
+type DownloadItemStatus = "waiting" | "downloading" | "saved";
 
 function triggerBlobDownload(blobUrl: string, fileName: string) {
   const anchor = document.createElement("a");
@@ -35,12 +45,12 @@ function triggerBlobDownload(blobUrl: string, fileName: string) {
   anchor.remove();
 }
 
-async function downloadFileWithProgress(
+async function downloadSingleFileStreamed(
   signedUrl: string,
   fileName: string,
   expectedSize: number,
   mimeType: string,
-  onProgress: (stats: TransferStats) => void
+  onFileBytesLoaded: (loadedBytes: number) => void
 ): Promise<void> {
   let receivedAnyChunk = false;
 
@@ -52,7 +62,6 @@ async function downloadFileWithProgress(
 
     const headerLen = Number(response.headers.get("content-length") || 0);
     const totalBytes = headerLen > 0 ? headerLen : expectedSize;
-    const tracker = createSpeedTracker(totalBytes);
     const reader = response.body.getReader();
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let loadedBytes = 0;
@@ -64,11 +73,11 @@ async function downloadFileWithProgress(
         receivedAnyChunk = true;
         chunks.push(new Uint8Array(value));
         loadedBytes += value.byteLength;
-        onProgress(tracker.sample(loadedBytes, false));
+        onFileBytesLoaded(Math.min(loadedBytes, totalBytes || loadedBytes));
       }
     }
 
-    onProgress(tracker.sample(loadedBytes || totalBytes, true));
+    onFileBytesLoaded(totalBytes || loadedBytes);
 
     const blob = new Blob(chunks, { type: mimeType || "application/octet-stream" });
     const objectUrl = URL.createObjectURL(blob);
@@ -77,6 +86,7 @@ async function downloadFileWithProgress(
   } catch (err) {
     if (!receivedAnyChunk) {
       triggerBlobDownload(signedUrl, fileName);
+      onFileBytesLoaded(expectedSize);
       return;
     }
     throw err;
@@ -91,6 +101,8 @@ export function ReceivePanel() {
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
+  const [downloadStatuses, setDownloadStatuses] = useState<DownloadItemStatus[]>([]);
+  const [currentDownloadIdx, setCurrentDownloadIdx] = useState(0);
   const [downloadStats, setDownloadStats] = useState<TransferStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -116,6 +128,7 @@ export function ReceivePanel() {
     setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
+    setDownloadStatuses([]);
 
     try {
       const res = await fetch("/api/transfers/lookup", {
@@ -135,7 +148,19 @@ export function ReceivePanel() {
         throw new Error(data.error || "Transfer unavailable.");
       }
 
-      setFound(data as FoundTransfer);
+      const normalized = data as FoundTransfer;
+      if (!Array.isArray(normalized.files) || normalized.files.length === 0) {
+        normalized.files = [
+          {
+            index: 0,
+            fileName: normalized.fileName,
+            fileSize: normalized.fileSize,
+            mimeType: normalized.mimeType,
+          },
+        ];
+      }
+      setFound(normalized);
+      setDownloadStatuses(normalized.files.map(() => "waiting"));
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
@@ -148,23 +173,19 @@ export function ReceivePanel() {
     }
   }, []);
 
-  const retryFromCodeError = useCallback(
-    (initialDigit = "") => {
-      setCodeError(null);
-      setError(null);
-      setPasteNotice(null);
-      if (initialDigit) {
-        setDigits([initialDigit, "", "", ""]);
-        requestAnimationFrame(() => inputRefs.current[1]?.focus());
-      } else {
-        setDigits(["", "", "", ""]);
-        requestAnimationFrame(() => inputRefs.current[0]?.focus());
-      }
-    },
-    []
-  );
+  const retryFromCodeError = useCallback((initialDigit = "") => {
+    setCodeError(null);
+    setError(null);
+    setPasteNotice(null);
+    if (initialDigit) {
+      setDigits([initialDigit, "", "", ""]);
+      requestAnimationFrame(() => inputRefs.current[1]?.focus());
+    } else {
+      setDigits(["", "", "", ""]);
+      requestAnimationFrame(() => inputRefs.current[0]?.focus());
+    }
+  }, []);
 
-  // Allow instant typing while the split-back Invalid / Expired Code overlay is shown
   useEffect(() => {
     if (!codeError || found) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -277,6 +298,8 @@ export function ReceivePanel() {
     if (!found || downloading) return;
     setDownloading(true);
     setDownloadDone(false);
+    setCurrentDownloadIdx(0);
+    setDownloadStatuses(found.files.map(() => "waiting"));
     setError(null);
     setDownloadStats({
       percent: 0,
@@ -306,13 +329,55 @@ export function ReceivePanel() {
         prev ? { ...prev, downloadCount: data.downloadCount } : prev
       );
 
-      await downloadFileWithProgress(
-        data.downloadUrl,
-        data.fileName,
-        found.fileSize,
-        found.mimeType,
-        setDownloadStats
-      );
+      const downloadList = (
+        Array.isArray(data.files) && data.files.length > 0
+          ? data.files
+          : [
+              {
+                index: 0,
+                fileName: data.fileName,
+                fileSize: data.fileSize,
+                mimeType: found.mimeType,
+                downloadUrl: data.downloadUrl,
+              },
+            ]
+      ) as Array<RemoteFileEntry & { downloadUrl: string }>;
+
+      const totalBatchBytes = downloadList.reduce((sum, f) => sum + f.fileSize, 0);
+      const tracker = createSpeedTracker(totalBatchBytes);
+      let completedBytes = 0;
+
+      // Download files one by one sequentially under the same 4-digit code
+      for (let i = 0; i < downloadList.length; i++) {
+        const item = downloadList[i];
+        setCurrentDownloadIdx(i);
+        setDownloadStatuses((prev) =>
+          prev.map((st, idx) => (idx === i ? "downloading" : st))
+        );
+
+        await downloadSingleFileStreamed(
+          item.downloadUrl,
+          item.fileName,
+          item.fileSize,
+          item.mimeType,
+          (fileLoaded) => {
+            const batchLoaded = completedBytes + fileLoaded;
+            const isFinal =
+              i === downloadList.length - 1 && fileLoaded >= item.fileSize;
+            setDownloadStats(tracker.sample(batchLoaded, isFinal));
+          }
+        );
+
+        completedBytes += item.fileSize;
+        setDownloadStatuses((prev) =>
+          prev.map((st, idx) => (idx === i ? "saved" : st))
+        );
+
+        if (i < downloadList.length - 1) {
+          await new Promise((r) => setTimeout(r, 180));
+        }
+      }
+
       setDownloadDone(true);
     } catch (err) {
       setDownloadStats(null);
@@ -329,11 +394,20 @@ export function ReceivePanel() {
     setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
+    setDownloadStatuses([]);
     setDigits(["", "", "", ""]);
     setTimeout(() => inputRefs.current[0]?.focus(), 50);
   };
 
   if (found) {
+    const isMulti = found.files.length > 1;
+    const headerTitle = isMulti ? `${found.files.length} files unlocked` : found.fileName;
+    const downloadLabel = downloadDone
+      ? "Download complete!"
+      : isMulti
+        ? `Downloading ${currentDownloadIdx + 1}/${found.files.length}...`
+        : "Downloading file...";
+
     return (
       <div className="smooth-stage-enter flex flex-col relative">
         {error && (
@@ -349,7 +423,7 @@ export function ReceivePanel() {
             className="unlock-ring-burst pointer-events-none absolute -inset-1 rounded-[1.75rem] border-2 border-cyan-300/75 shadow-[0_0_40px_rgba(34,211,238,0.45)]"
           />
 
-          <div className="vault-unlock-pop glass-subcard relative overflow-hidden rounded-3xl p-4 sm:p-6 space-y-4 border-cyan-300/35">
+          <div className="vault-unlock-pop glass-subcard relative overflow-hidden rounded-3xl p-4 sm:p-5 space-y-4 border-cyan-300/35">
             <div
               aria-hidden="true"
               className="unlock-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-200/25 to-transparent"
@@ -380,7 +454,7 @@ export function ReceivePanel() {
                 </div>
                 <div className="min-w-0">
                   <p className="truncate font-display text-base sm:text-lg font-extrabold text-white">
-                    {found.fileName}
+                    {headerTitle}
                   </p>
                   <p className="text-xs font-semibold text-white/60">
                     {formatBytes(found.fileSize)}
@@ -398,6 +472,44 @@ export function ReceivePanel() {
                 <RotateCcw className="h-4 w-4" />
               </button>
             </div>
+
+            {isMulti && (
+              <div className="smooth-item-1 relative z-10 max-h-32 overflow-y-auto space-y-1.5 border-t border-white/10 pt-3">
+                {found.files.map((item, idx) => {
+                  const st = downloadStatuses[idx] ?? "waiting";
+                  return (
+                    <div
+                      key={`${item.fileName}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] border border-white/8 px-3 py-1.5 text-xs"
+                    >
+                      <span className="truncate font-medium text-white/85">
+                        {item.fileName}
+                      </span>
+                      <span className="shrink-0 flex items-center gap-2 font-mono text-[10px]">
+                        <span className="text-white/45">{formatBytes(item.fileSize)}</span>
+                        {(downloading || downloadDone) && (
+                          <span
+                            className={`font-bold uppercase ${
+                              st === "saved"
+                                ? "text-emerald-300"
+                                : st === "downloading"
+                                  ? "text-cyan-200"
+                                  : "text-white/40"
+                            }`}
+                          >
+                            {st === "saved"
+                              ? "Saved"
+                              : st === "downloading"
+                                ? "Saving"
+                                : "Queued"}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="smooth-item-2 relative z-10 border-t border-white/10 pt-3.5 flex flex-wrap items-center justify-between gap-3">
               <CountdownRing
@@ -418,17 +530,19 @@ export function ReceivePanel() {
           </div>
         </div>
 
-        {/* Smoothly expanding download progress bar so Download button glides smoothly */}
+        {/* Smoothly expanding download progress bar */}
         <div
           aria-hidden={!downloadStats}
           className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            downloadStats ? "grid-rows-[1fr] opacity-100 mt-4" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+            downloadStats
+              ? "grid-rows-[1fr] opacity-100 mt-4"
+              : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
           }`}
         >
           <div className="overflow-hidden">
             {downloadStats && (
               <TransferProgressBar
-                label={downloadDone ? "Download complete!" : "Downloading file..."}
+                label={downloadLabel}
                 stats={downloadStats}
                 variant="download"
               />
@@ -446,12 +560,22 @@ export function ReceivePanel() {
             {downloading ? (
               <>
                 <Loader2 className="h-5 w-5 animate-spin" />
-                <span>Downloading...</span>
+                <span>
+                  {isMulti
+                    ? `Downloading ${currentDownloadIdx + 1}/${found.files.length}...`
+                    : "Downloading..."}
+                </span>
               </>
             ) : (
               <>
                 <ArrowDownToLine className="h-5 w-5" />
-                <span>{downloadDone ? "Download Again" : "Download File"}</span>
+                <span>
+                  {downloadDone
+                    ? "Download Again"
+                    : isMulti
+                      ? `Download All (${found.files.length} files)`
+                      : "Download File"}
+                </span>
               </>
             )}
           </span>
