@@ -2,10 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   Check,
   CloudUpload,
   Copy,
   File as FileIcon,
+  HardDrive,
   Loader2,
   PlaneTakeoff,
   RotateCcw,
@@ -85,9 +87,17 @@ function uploadSingleFileToSignedUrl(
   });
 }
 
-export function SendPanel() {
+interface SendPanelProps {
+  onSwitchToLargeWithFiles?: (files: File[]) => void;
+}
+
+export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [oversizedSuggestion, setOversizedSuggestion] = useState<{
+    files: File[];
+    totalBytes: number;
+  } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStatuses, setUploadStatuses] = useState<UploadItemStatus[]>([]);
@@ -129,6 +139,7 @@ export function SendPanel() {
   const addFiles = (incoming: FileList | File[] | null) => {
     setError(null);
     setExpiredNotice(false);
+    setOversizedSuggestion(null);
     if (!incoming) return;
 
     const list = Array.from(incoming);
@@ -161,9 +172,7 @@ export function SendPanel() {
 
     const totalBytes = merged.reduce((sum, f) => sum + f.size, 0);
     if (totalBytes > MAX_FILE_SIZE_BYTES) {
-      setError(
-        `Total size is ${formatBytes(totalBytes)}. Maximum free-tier batch is ${formatBytes(MAX_FILE_SIZE_BYTES)}.`
-      );
+      setOversizedSuggestion({ files: merged, totalBytes });
       return;
     }
 
@@ -576,6 +585,50 @@ export function SendPanel() {
           {error}
         </div>
       )}
+
+      {/* Suggestion strip when selected file(s) exceed 50 MB */}
+      <div
+        aria-hidden={!oversizedSuggestion}
+        className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          oversizedSuggestion
+            ? "grid-rows-[1fr] opacity-100 mb-5"
+            : "grid-rows-[0fr] opacity-0 mb-0 pointer-events-none"
+        }`}
+      >
+        <div className="overflow-hidden">
+          {oversizedSuggestion && (
+            <div className="rounded-2xl border border-cyan-300/40 bg-gradient-to-r from-cyan-950/60 via-sky-950/50 to-indigo-950/60 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                <HardDrive className="h-4.5 w-4.5 shrink-0 text-cyan-300 mt-0.5 sm:mt-0" />
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-white">
+                    {formatBytes(oversizedSuggestion.totalBytes)} exceeds the 50 MB small-file limit
+                  </p>
+                  <p className="text-[11px] font-medium text-cyan-200/80">
+                    Share 10 GB+ files directly using our Large File Transfer system.
+                  </p>
+                </div>
+              </div>
+
+              {onSwitchToLargeWithFiles && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const files = oversizedSuggestion.files;
+                    setOversizedSuggestion(null);
+                    setSelectedFiles([]);
+                    onSwitchToLargeWithFiles(files);
+                  }}
+                  className="shrink-0 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-300 to-sky-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-md transition hover:brightness-110 active:scale-[0.97]"
+                >
+                  <span>Use Large Files (10 GB+)</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
 
       <div
         role="button"

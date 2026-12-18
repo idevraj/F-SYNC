@@ -152,6 +152,8 @@ type ControlMessage =
   | { type: "file-start"; index: number; name: string; size: number; mimeType: string }
   | { type: "file-end"; index: number }
   | { type: "transfer-complete" }
+  | { type: "hb-ping"; ts: number }
+  | { type: "hb-pong"; ts: number }
   | { type: "peer-closing" };
 
 export interface SenderSessionCallbacks {
@@ -162,6 +164,7 @@ export interface SenderSessionCallbacks {
     fileBytesSent: number,
     fileDone: boolean
   ) => void;
+  onHeartbeat?: (latencyMs: number) => void;
 }
 
 export function createP2PSenderSession(
@@ -176,11 +179,20 @@ export function createP2PSenderSession(
   let dataChannel: RTCDataChannel | null = null;
   let activePeerId: string | null = null;
   let pendingIce: RTCIceCandidateInit[] = [];
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let lastPongAt = 0;
   let destroyed = false;
   let transferStarted = false;
   let transferCompleted = false;
 
   const totalSize = files.reduce((sum, f) => sum + f.size, 0);
+
+  const stopHeartbeat = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
 
   const releaseSignaling = () => {
     if (channel) {
@@ -191,6 +203,7 @@ export function createP2PSenderSession(
   };
 
   const closePeerOnly = () => {
+    stopHeartbeat();
     if (dataChannel) {
       try {
         dataChannel.close();
@@ -290,6 +303,25 @@ export function createP2PSenderSession(
             totalSize,
           };
           dc.send(JSON.stringify(manifest));
+
+          lastPongAt = Date.now();
+          stopHeartbeat();
+          dc.send(JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage));
+          heartbeatTimer = setInterval(() => {
+            if (destroyed || transferCompleted || dc.readyState !== "open") return;
+            if (Date.now() - lastPongAt > 6000) {
+              handlePeerDrop();
+              return;
+            }
+            try {
+              dc.send(
+                JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage)
+              );
+            } catch {
+              handlePeerDrop();
+            }
+          }, 2000);
+
           callbacks.onStatusChange("connected");
         };
 
@@ -297,7 +329,15 @@ export function createP2PSenderSession(
           if (typeof event.data === "string") {
             try {
               const ctrl = JSON.parse(event.data) as ControlMessage;
-              if (ctrl.type === "peer-closing") {
+              if (ctrl.type === "hb-pong") {
+                lastPongAt = Date.now();
+                callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
+              } else if (ctrl.type === "hb-ping" && dc.readyState === "open") {
+                lastPongAt = Date.now();
+                dc.send(
+                  JSON.stringify({ type: "hb-pong", ts: ctrl.ts } satisfies ControlMessage)
+                );
+              } else if (ctrl.type === "peer-closing") {
                 handlePeerDrop();
               }
             } catch {
@@ -389,6 +429,7 @@ export function createP2PSenderSession(
 
       dc.send(JSON.stringify({ type: "transfer-complete" } satisfies ControlMessage));
       transferCompleted = true;
+      stopHeartbeat();
       callbacks.onStatusChange("completed");
     },
 
@@ -406,6 +447,7 @@ export function createP2PSenderSession(
 
     destroy() {
       destroyed = true;
+      stopHeartbeat();
       if (dataChannel && dataChannel.readyState === "open") {
         try {
           dataChannel.send(
@@ -430,6 +472,7 @@ export interface ReceiverSessionCallbacks {
     fileBytesReceived: number,
     fileDone: boolean
   ) => void;
+  onHeartbeat?: (latencyMs: number) => void;
 }
 
 export function createP2PReceiverSession(
@@ -447,6 +490,8 @@ export function createP2PReceiverSession(
   let pc: RTCPeerConnection | null = null;
   let dataChannel: RTCDataChannel | null = null;
   let joinTimer: ReturnType<typeof setInterval> | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let lastPongAt = 0;
   let pendingIce: RTCIceCandidateInit[] = [];
   let destroyed = false;
   let offerReceived = false;
@@ -471,6 +516,13 @@ export function createP2PReceiverSession(
     }
   };
 
+  const stopHeartbeat = () => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+  };
+
   const releaseSignaling = () => {
     stopJoinRetries();
     if (channel) {
@@ -482,6 +534,7 @@ export function createP2PReceiverSession(
 
   const handleSenderDrop = () => {
     if (destroyed || transferCompleted) return;
+    stopHeartbeat();
     callbacks.onStatusChange("peer-offline", "Uploader is offline");
   };
 
@@ -548,6 +601,25 @@ export function createP2PReceiverSession(
           if (destroyed) return;
           // Immediately free Supabase Realtime once P2P channel opens
           releaseSignaling();
+
+          lastPongAt = Date.now();
+          stopHeartbeat();
+          dc.send(JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage));
+          heartbeatTimer = setInterval(() => {
+            if (destroyed || transferCompleted || dc.readyState !== "open") return;
+            if (Date.now() - lastPongAt > 6000) {
+              handleSenderDrop();
+              return;
+            }
+            try {
+              dc.send(
+                JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage)
+              );
+            } catch {
+              handleSenderDrop();
+            }
+          }, 2000);
+
           callbacks.onStatusChange("connected");
         };
 
@@ -560,7 +632,15 @@ export function createP2PReceiverSession(
             try {
               const ctrl = JSON.parse(event.data) as ControlMessage;
 
-              if (ctrl.type === "manifest") {
+              if (ctrl.type === "hb-ping" && dc.readyState === "open") {
+                lastPongAt = Date.now();
+                dc.send(
+                  JSON.stringify({ type: "hb-pong", ts: ctrl.ts } satisfies ControlMessage)
+                );
+              } else if (ctrl.type === "hb-pong") {
+                lastPongAt = Date.now();
+                callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
+              } else if (ctrl.type === "manifest") {
                 callbacks.onManifest(ctrl.files, ctrl.totalSize);
               } else if (ctrl.type === "start-transfer") {
                 callbacks.onStatusChange("receiving");
@@ -613,6 +693,7 @@ export function createP2PReceiverSession(
               } else if (ctrl.type === "transfer-complete") {
                 writeChain = writeChain.then(() => {
                   transferCompleted = true;
+                  stopHeartbeat();
                   callbacks.onStatusChange("completed");
                 });
               } else if (ctrl.type === "peer-closing") {
@@ -710,6 +791,7 @@ export function createP2PReceiverSession(
 
     destroy() {
       destroyed = true;
+      stopHeartbeat();
       if (dataChannel && dataChannel.readyState === "open") {
         try {
           dataChannel.send(

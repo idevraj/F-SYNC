@@ -10,10 +10,8 @@ import {
   FolderOutput,
   KeyRound,
   Loader2,
-  Radio,
   RotateCcw,
   Sparkles,
-  WifiOff,
 } from "lucide-react";
 import { formatBytes } from "@/lib/constants";
 import { createSpeedTracker } from "@/lib/transfer-progress";
@@ -27,6 +25,7 @@ import {
   supportsDiskStreaming,
 } from "@/lib/webrtc-p2p";
 import { ElapsedTimer } from "./ElapsedTimer";
+import { HeartbeatStatusBar } from "./HeartbeatStatusBar";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
 
 type FileReceiveStatus = "waiting" | "saving" | "saved";
@@ -49,8 +48,9 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
   const [wrongTierHint, setWrongTierHint] = useState(false);
 
   const [activeCode, setActiveCode] = useState<string | null>(null);
-  const [p2pStatus, setP2pStatus] = useState<P2PReceiverStatus>("connecting");
+  const [connStatus, setConnStatus] = useState<P2PReceiverStatus>("connecting");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [heartbeatMs, setHeartbeatMs] = useState<number | null>(null);
 
   const [manifestFiles, setManifestFiles] = useState<P2PFileMeta[]>([]);
   const [totalSize, setTotalSize] = useState(0);
@@ -79,11 +79,12 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     };
   }, []);
 
-  const connectP2P = useCallback((code: string) => {
+  const connectDirect = useCallback((code: string) => {
     p2pSessionRef.current?.destroy();
     setActiveCode(code);
-    setP2pStatus("connecting");
+    setConnStatus("connecting");
     setStatusMessage(null);
+    setHeartbeatMs(null);
     setManifestFiles([]);
     setTotalSize(0);
     setFileStatuses([]);
@@ -105,8 +106,9 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         expectedTotalBytes = total;
         tracker = createSpeedTracker(total);
       },
+      onHeartbeat: (ms) => setHeartbeatMs(ms),
       onStatusChange: (status, msg) => {
-        setP2pStatus(status);
+        setConnStatus(status);
         setStatusMessage(msg ?? null);
         if (status === "receiving") {
           setTransferStartedAt(Date.now());
@@ -120,6 +122,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         } else if (status === "completed") {
           setTransferStoppedAt(Date.now());
         } else if (status === "peer-offline") {
+          setHeartbeatMs(null);
           setTransferStoppedAt((prev) => prev ?? Date.now());
         }
       },
@@ -176,7 +179,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           return;
         }
 
-        connectP2P(data.code);
+        connectDirect(data.code);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Failed to verify code.");
@@ -186,7 +189,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         }
       }
     },
-    [connectP2P]
+    [connectDirect]
   );
 
   const retryFromCodeError = useCallback((initialDigit = "") => {
@@ -329,6 +332,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     setTransferStats(null);
     setTransferStartedAt(null);
     setTransferStoppedAt(null);
+    setHeartbeatMs(null);
     setError(null);
     setCodeError(null);
     setWrongTierHint(false);
@@ -337,26 +341,36 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
   };
 
   if (activeCode) {
-    const isOffline = p2pStatus === "peer-offline";
-    const isReceiving = p2pStatus === "receiving";
-    const isCompleted = p2pStatus === "completed";
-    const isConnected = p2pStatus === "connected";
+    const isOffline = connStatus === "peer-offline";
+    const isReceiving = connStatus === "receiving";
+    const isCompleted = connStatus === "completed";
+    const isConnected = connStatus === "connected";
     const canPickDisk = supportsDiskStreaming();
     const showHugeBlobWarning =
       totalSize > LARGE_BLOB_WARN_BYTES && !canPickDisk && !isCompleted;
 
     const statusLabel =
-      p2pStatus === "connecting"
+      connStatus === "connecting"
         ? "Connecting to uploader..."
         : isConnected
           ? "Connected • Waiting for sender to click Send"
           : isReceiving
-            ? "Receiving direct P2P..."
+            ? "Receiving live..."
             : isCompleted
               ? "Download complete!"
               : isOffline
                 ? statusMessage || "Uploader is offline"
                 : statusMessage || "Connection error";
+
+    const heartbeatState = isOffline
+      ? "offline"
+      : isCompleted
+        ? "completed"
+        : isReceiving
+          ? "active"
+          : isConnected
+            ? "connected"
+            : "waiting";
 
     return (
       <div className="smooth-stage-enter space-y-4">
@@ -369,56 +383,25 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
 
         {showHugeBlobWarning && (
           <div className="rounded-2xl border border-cyan-400/35 bg-cyan-500/12 px-3.5 py-2.5 text-xs font-medium text-cyan-100">
-            File exceeds {formatBytes(LARGE_BLOB_WARN_BYTES)}. On browsers without direct disk streaming, Chrome or Edge is recommended for multi-GB movies.
+            File exceeds {formatBytes(LARGE_BLOB_WARN_BYTES)}. Chrome or Edge is recommended for saving 10 GB+ files directly to disk.
           </div>
         )}
 
-        {/* Live Status Bar */}
-        <div
-          className={`glass-subcard rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-colors ${
-            isOffline
-              ? "border-rose-400/45 bg-rose-950/35"
-              : isConnected || isCompleted
-                ? "border-emerald-400/35"
-                : ""
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {isOffline ? (
-              <WifiOff className="h-4 w-4 shrink-0 text-rose-300" />
-            ) : (
-              <Radio
-                className={`h-4 w-4 shrink-0 ${
-                  isConnected || isCompleted
-                    ? "text-emerald-300"
-                    : isReceiving
-                      ? "text-cyan-300 animate-pulse"
-                      : "text-amber-300 animate-pulse"
-                }`}
-              />
-            )}
-            <span
-              className={`truncate text-xs sm:text-sm font-bold ${
-                isOffline
-                  ? "text-rose-200"
-                  : isConnected || isCompleted
-                    ? "text-emerald-200"
-                    : "text-white"
-              }`}
+        <HeartbeatStatusBar
+          statusLabel={statusLabel}
+          state={heartbeatState}
+          latencyMs={heartbeatMs}
+          rightBadge={
+            <button
+              type="button"
+              onClick={resetReceive}
+              className="rounded-xl border border-white/15 bg-white/8 p-1.5 text-white/70 transition hover:bg-white/15 hover:text-white"
+              title="Disconnect / enter new code"
             >
-              {statusLabel}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={resetReceive}
-            className="shrink-0 rounded-xl border border-white/15 bg-white/8 p-1.5 text-white/70 transition hover:bg-white/15 hover:text-white"
-            title="Disconnect / enter new code"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
-        </div>
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          }
+        />
 
         {/* Matched File Details Shared by Uploader */}
         {manifestFiles.length > 0 && (
@@ -472,14 +455,13 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
               })}
             </div>
 
-            {/* Optional direct-to-disk save target picker for huge files */}
             {isConnected && canPickDisk && (
               <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
                 <span className="text-[11px] font-medium text-white/65 truncate">
                   {saveTarget
                     ? `Streaming to: ${saveTarget.label}`
                     : totalSize > LARGE_BLOB_WARN_BYTES
-                      ? "Recommended for >750 MB files:"
+                      ? "Recommended for 10 GB+ files:"
                       : "Optional direct disk save:"}
                 </span>
                 <button
@@ -503,7 +485,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
                 ? "Download complete!"
                 : manifestFiles.length > 1
                   ? `Receiving ${currentFileIdx + 1}/${manifestFiles.length}: ${manifestFiles[currentFileIdx]?.name ?? ""}`
-                  : "Downloading direct P2P..."
+                  : "Downloading file..."
             }
             stats={transferStats}
             variant="download"
@@ -521,7 +503,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
             />
           ) : (
             <span className="text-xs font-semibold text-white/60">
-              {isConnected ? "Waiting for uploader to click Send..." : "Handshaking..."}
+              {isConnected ? "Waiting for uploader to click Send..." : "Connecting..."}
             </span>
           )}
 
@@ -548,7 +530,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
 
       <div className="text-center">
         <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white">
-          Enter 4-Digit P2P Code
+          Enter 4-Digit Code
         </p>
       </div>
 
@@ -651,7 +633,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           ) : (
             <>
               <KeyRound className="h-5 w-5" />
-              <span>Connect P2P</span>
+              <span>Connect</span>
             </>
           )}
         </span>

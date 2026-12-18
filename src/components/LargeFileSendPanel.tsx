@@ -9,11 +9,9 @@ import {
   File as FileIcon,
   Loader2,
   Lock,
-  Radio,
   RotateCcw,
   Send,
   Trash2,
-  WifiOff,
   X,
 } from "lucide-react";
 import { formatBytes } from "@/lib/constants";
@@ -25,6 +23,7 @@ import {
 } from "@/lib/webrtc-p2p";
 import { CountdownRing } from "./CountdownRing";
 import { ElapsedTimer } from "./ElapsedTimer";
+import { HeartbeatStatusBar } from "./HeartbeatStatusBar";
 import { type ReelDirection, SlotDigitBubble } from "./SlotDigitBubble";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
 
@@ -39,6 +38,11 @@ interface LockedSessionMeta {
 
 type FileItemStatus = "queued" | "sending" | "done";
 
+interface LargeFileSendPanelProps {
+  initialFiles?: File[];
+  onConsumeInitialFiles?: () => void;
+}
+
 function pickRandomDirections(): [ReelDirection, ReelDirection, ReelDirection, ReelDirection] {
   const dirs: ReelDirection[] = Array.from({ length: 4 }, () =>
     Math.random() >= 0.5 ? "down" : "up"
@@ -49,7 +53,10 @@ function pickRandomDirections(): [ReelDirection, ReelDirection, ReelDirection, R
   return dirs as [ReelDirection, ReelDirection, ReelDirection, ReelDirection];
 }
 
-export function LargeFileSendPanel() {
+export function LargeFileSendPanel({
+  initialFiles,
+  onConsumeInitialFiles,
+}: LargeFileSendPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const p2pSessionRef = useRef<ReturnType<typeof createP2PSenderSession> | null>(null);
 
@@ -59,8 +66,9 @@ export function LargeFileSendPanel() {
   const [error, setError] = useState<string | null>(null);
 
   const [lockedSession, setLockedSession] = useState<LockedSessionMeta | null>(null);
-  const [p2pStatus, setP2pStatus] = useState<P2PSenderStatus>("waiting");
+  const [connStatus, setConnStatus] = useState<P2PSenderStatus>("waiting");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [heartbeatMs, setHeartbeatMs] = useState<number | null>(null);
 
   const [reelDirections, setReelDirections] = useState<
     [ReelDirection, ReelDirection, ReelDirection, ReelDirection]
@@ -74,6 +82,15 @@ export function LargeFileSendPanel() {
   const [transferStoppedAt, setTransferStoppedAt] = useState<number | null>(null);
 
   const totalSelectedBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
+
+  // Accept files handed over from the Small Files >50 MB suggestion strip
+  useEffect(() => {
+    if (initialFiles && initialFiles.length > 0 && !lockedSession) {
+      setSelectedFiles(initialFiles);
+      onConsumeInitialFiles?.();
+      void fetch("/api/warmup").catch(() => {});
+    }
+  }, [initialFiles, lockedSession, onConsumeInitialFiles]);
 
   const cleanupRemoteReservation = useCallback((id: string, deleteToken: string) => {
     void fetch(`/api/transfers/${encodeURIComponent(id)}`, {
@@ -156,7 +173,7 @@ export function LargeFileSendPanel() {
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Could not create P2P session.");
+        throw new Error(data.error || "Could not initialize transfer.");
       }
 
       const filesSnapshot = [...selectedFiles];
@@ -170,8 +187,9 @@ export function LargeFileSendPanel() {
         files: filesSnapshot,
         totalSize,
       });
-      setP2pStatus("waiting");
+      setConnStatus("waiting");
       setStatusMessage(null);
+      setHeartbeatMs(null);
       setFileStatuses(filesSnapshot.map(() => "queued"));
       setTransferStats(null);
       setTransferStartedAt(null);
@@ -182,15 +200,17 @@ export function LargeFileSendPanel() {
       p2pSessionRef.current?.destroy();
       p2pSessionRef.current = createP2PSenderSession(data.code, filesSnapshot, {
         onStatusChange: (status, msg) => {
-          setP2pStatus(status);
+          setConnStatus(status);
           setStatusMessage(msg ?? null);
           if (status === "completed") {
             setTransferStoppedAt(Date.now());
             cleanupRemoteReservation(data.id, data.deleteToken);
           } else if (status === "peer-offline") {
+            setHeartbeatMs(null);
             setTransferStoppedAt((prev) => prev ?? Date.now());
           }
         },
+        onHeartbeat: (ms) => setHeartbeatMs(ms),
         onProgress: (batchSent, fileIndex, _fileSent, fileDone) => {
           setCurrentFileIdx(fileIndex);
           setFileStatuses((prev) =>
@@ -213,14 +233,14 @@ export function LargeFileSendPanel() {
         },
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to initialize P2P.");
+      setError(err instanceof Error ? err.message : "Failed to prepare transfer.");
     } finally {
       setPreparing(false);
     }
   };
 
   const handleStartSend = async () => {
-    if (!p2pSessionRef.current || !lockedSession || p2pStatus !== "connected") return;
+    if (!p2pSessionRef.current || !lockedSession || connStatus !== "connected") return;
     setError(null);
     setTransferStartedAt(Date.now());
     setTransferStoppedAt(null);
@@ -249,6 +269,7 @@ export function LargeFileSendPanel() {
     setTransferStats(null);
     setTransferStartedAt(null);
     setTransferStoppedAt(null);
+    setHeartbeatMs(null);
     setError(null);
   };
 
@@ -265,27 +286,36 @@ export function LargeFileSendPanel() {
 
   if (lockedSession) {
     const digits = lockedSession.code.split("");
-    const isTransferActive = p2pStatus === "sending";
-    const isCompleted = p2pStatus === "completed";
-    const isOffline = p2pStatus === "peer-offline";
-    const isConnected = p2pStatus === "connected";
+    const isTransferActive = connStatus === "sending";
+    const isCompleted = connStatus === "completed";
+    const isOffline = connStatus === "peer-offline";
+    const isConnected = connStatus === "connected";
 
     const statusLabel =
-      p2pStatus === "waiting"
+      connStatus === "waiting"
         ? "Waiting to connect..."
-        : p2pStatus === "connected"
+        : isConnected
           ? "User connected"
-          : p2pStatus === "sending"
-            ? "Sending direct P2P..."
-            : p2pStatus === "completed"
+          : isTransferActive
+            ? "Sending live..."
+            : isCompleted
               ? "Transfer complete!"
               : isOffline
                 ? statusMessage || "Downloader is offline"
                 : statusMessage || "Connection error";
 
+    const heartbeatState = isOffline
+      ? "offline"
+      : isCompleted
+        ? "completed"
+        : isTransferActive
+          ? "active"
+          : isConnected
+            ? "connected"
+            : "waiting";
+
     return (
       <div className="smooth-stage-enter space-y-4">
-        {/* Keep-Open Flag Warning */}
         {!isCompleted && (
           <div className="flex items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/12 px-3.5 py-2.5 text-xs font-semibold text-amber-100">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
@@ -299,48 +329,17 @@ export function LargeFileSendPanel() {
           </div>
         )}
 
-        {/* Live Peer Status Bar */}
-        <div
-          className={`glass-subcard rounded-2xl p-3.5 flex items-center justify-between gap-3 transition-colors ${
-            isOffline
-              ? "border-rose-400/45 bg-rose-950/35"
-              : isConnected || isCompleted
-                ? "border-emerald-400/35"
-                : ""
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            {isOffline ? (
-              <WifiOff className="h-4 w-4 shrink-0 text-rose-300" />
-            ) : (
-              <Radio
-                className={`h-4 w-4 shrink-0 ${
-                  isConnected || isCompleted
-                    ? "text-emerald-300"
-                    : isTransferActive
-                      ? "text-cyan-300 animate-pulse"
-                      : "text-amber-300 animate-pulse"
-                }`}
-              />
-            )}
-            <span
-              className={`truncate text-xs sm:text-sm font-bold ${
-                isOffline
-                  ? "text-rose-200"
-                  : isConnected || isCompleted
-                    ? "text-emerald-200"
-                    : "text-white"
-              }`}
-            >
-              {statusLabel}
+        <HeartbeatStatusBar
+          statusLabel={statusLabel}
+          state={heartbeatState}
+          latencyMs={heartbeatMs}
+          rightBadge={
+            <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] font-mono font-bold uppercase text-white/75">
+              <Lock className="h-3 w-3 text-amber-200" />
+              Locked
             </span>
-          </div>
-
-          <span className="shrink-0 inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] font-mono font-bold uppercase text-white/75">
-            <Lock className="h-3 w-3 text-amber-200" />
-            Locked
-          </span>
-        </div>
+          }
+        />
 
         {/* Locked Files Summary */}
         <div className="glass-subcard rounded-2xl p-3.5 space-y-2">
@@ -386,13 +385,13 @@ export function LargeFileSendPanel() {
           )}
         </div>
 
-        {/* 4-Digit Code Display (shown until active streaming/completion) */}
+        {/* 4-Digit Code Display */}
         {!isTransferActive && !isCompleted && (
           <div className="text-center space-y-3 py-1">
             <div className="flex items-center justify-center gap-2.5 sm:gap-4">
               {digits.map((digit, index) => (
                 <SlotDigitBubble
-                  key={`p2p-${lockedSession.id}-${index}`}
+                  key={`lf-${lockedSession.id}-${index}`}
                   index={index}
                   targetDigit={digit}
                   direction={reelDirections[index]}
@@ -420,21 +419,19 @@ export function LargeFileSendPanel() {
           </div>
         )}
 
-        {/* Active Transfer Progress + Running Transfer Timer */}
+        {/* Active Transfer Progress */}
         {transferStats && (
-          <div className="space-y-3">
-            <TransferProgressBar
-              label={
-                isCompleted
-                  ? "Transfer complete!"
-                  : lockedSession.files.length > 1
-                    ? `Sending ${currentFileIdx + 1}/${lockedSession.files.length}: ${lockedSession.files[currentFileIdx]?.name ?? ""}`
-                    : "F-SYNC Airline is taking off..."
-              }
-              stats={transferStats}
-              variant="upload"
-            />
-          </div>
+          <TransferProgressBar
+            label={
+              isCompleted
+                ? "Transfer complete!"
+                : lockedSession.files.length > 1
+                  ? `Sending ${currentFileIdx + 1}/${lockedSession.files.length}: ${lockedSession.files[currentFileIdx]?.name ?? ""}`
+                  : "F-SYNC Airline is taking off..."
+            }
+            stats={transferStats}
+            variant="upload"
+          />
         )}
 
         {/* Bottom Timer & Actions Row */}
@@ -451,7 +448,7 @@ export function LargeFileSendPanel() {
               expiresAt={lockedSession.expiresAt}
               compact
               onExpire={() => {
-                if (p2pStatus === "waiting" || p2pStatus === "peer-offline") {
+                if (connStatus === "waiting" || connStatus === "peer-offline") {
                   handleCancelOrNew();
                   setError("10-minute pairing window expired.");
                 }
@@ -549,7 +546,7 @@ export function LargeFileSendPanel() {
           {selectedFiles.length > 0 ? "Add more large files" : "Drop large files here"}
         </p>
         <p className="mt-1 text-xs sm:text-sm font-medium text-white/50">
-          Direct P2P • No 50 MB limit
+          Share 10 GB+ files directly
         </p>
       </div>
 

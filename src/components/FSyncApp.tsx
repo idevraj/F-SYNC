@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { ArrowDownToLine, ArrowLeftRight, HardDrive, Send, Zap } from "lucide-react";
 import { LargeFileReceivePanel } from "./LargeFileReceivePanel";
 import { LargeFileSendPanel } from "./LargeFileSendPanel";
@@ -12,8 +12,10 @@ type TransferTier = "small" | "large";
 
 export function FSyncApp() {
   const [tier, setTier] = useState<TransferTier>("small");
+  const [hasSwitchedTier, setHasSwitchedTier] = useState(false);
   const [mode, setMode] = useState<Mode>("send");
   const [hasSwitchedMode, setHasSwitchedMode] = useState(false);
+  const [pendingLargeFiles, setPendingLargeFiles] = useState<File[]>([]);
 
   const handleModeChange = (nextMode: Mode) => {
     if (nextMode === mode) return;
@@ -21,9 +23,33 @@ export function FSyncApp() {
     setMode(nextMode);
   };
 
-  const handleTierToggle = () => {
-    setTier((prev) => (prev === "small" ? "large" : "small"));
-  };
+  const switchToTier = useCallback(
+    (nextTier: TransferTier) => {
+      if (nextTier === tier) return;
+      setHasSwitchedTier(true);
+      setHasSwitchedMode(false);
+      setTier(nextTier);
+    },
+    [tier]
+  );
+
+  const handleSwitchToLargeWithFiles = useCallback((files: File[]) => {
+    setPendingLargeFiles(files);
+    setHasSwitchedTier(true);
+    setHasSwitchedMode(false);
+    setMode("send");
+    setTier("large");
+  }, []);
+
+  const consumePendingLargeFiles = useCallback(() => {
+    setPendingLargeFiles([]);
+  }, []);
+
+  const tierAnimClass = !hasSwitchedTier
+    ? ""
+    : tier === "large"
+      ? "tier-to-large"
+      : "tier-to-small";
 
   const panelFlipClass = !hasSwitchedMode
     ? ""
@@ -59,8 +85,11 @@ export function FSyncApp() {
           <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent">
             F-SYNC
           </h1>
-          <p className="mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase">
-            {isLarge ? "Direct P2P • No Size Limit" : "4-Digit Drop • 10m Expiry"}
+          <p
+            key={`sub-${tier}`}
+            className="smooth-stage-enter mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase"
+          >
+            {isLarge ? "Share 10 GB+ Files • Live Stream" : "4-Digit Drop • 10m Expiry"}
           </p>
         </header>
 
@@ -68,17 +97,17 @@ export function FSyncApp() {
         <div className="order-2 mb-3.5 sm:mb-4 lg:mb-0 lg:col-start-2 lg:row-start-2 lg:self-start flex justify-center lg:justify-end">
           <button
             type="button"
-            onClick={handleTierToggle}
-            className={`group inline-flex min-h-[42px] items-center gap-2.5 rounded-full border px-4 py-2 text-xs font-extrabold tracking-wide transition-all duration-200 active:scale-[0.97] ${
+            onClick={() => switchToTier(isLarge ? "small" : "large")}
+            className={`group inline-flex min-h-[42px] items-center gap-2.5 rounded-full border px-4 py-2 text-xs font-extrabold tracking-wide transition-all duration-300 ease-out active:scale-[0.97] ${
               isLarge
-                ? "border-cyan-300/40 bg-cyan-400/15 text-cyan-100 hover:bg-cyan-400/22"
+                ? "border-cyan-300/45 bg-cyan-400/15 text-cyan-100 shadow-lg shadow-cyan-950/30 hover:bg-cyan-400/22"
                 : "border-white/18 bg-white/8 text-white/85 hover:bg-white/14 hover:text-white"
             }`}
           >
             {isLarge ? (
               <>
                 <HardDrive className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Large Files (P2P)</span>
+                <span>Large Files (10 GB+)</span>
               </>
             ) : (
               <>
@@ -88,15 +117,21 @@ export function FSyncApp() {
             )}
             <span className="h-3.5 w-px bg-white/20" />
             <span className="inline-flex items-center gap-1 font-mono text-[11px] text-white/65 group-hover:text-white">
-              <ArrowLeftRight className="h-3 w-3" />
-              <span>{isLarge ? "Switch to Small" : "Large Files"}</span>
+              <ArrowLeftRight className="h-3 w-3 transition-transform duration-300 group-hover:rotate-180" />
+              <span>{isLarge ? "Small Files" : "Share 10 GB+"}</span>
             </span>
           </button>
         </div>
 
         {/* Main GlassUI Panel: Centered below toggle on Phone; Left side on PC */}
-        <main className="order-3 lg:col-start-1 lg:row-start-1 lg:row-span-2 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 lg:border-l-2 lg:border-l-amber-300/55 relative overflow-hidden">
-          <div key={tier} className="smooth-stage-enter relative z-10">
+        <main
+          className={`order-3 lg:col-start-1 lg:row-start-1 lg:row-span-2 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 relative overflow-hidden transition-colors duration-300 ${
+            isLarge
+              ? "lg:border-l-2 lg:border-l-cyan-300/65"
+              : "lg:border-l-2 lg:border-l-amber-300/55"
+          }`}
+        >
+          <div key={tier} className={`${tierAnimClass} relative z-10`}>
             {/* Sliding-Pill Mode Switcher */}
             <div className="relative grid grid-cols-2 rounded-2xl border border-white/12 bg-black/30 p-1 sm:p-1.5 mb-5 sm:mb-7">
               <div
@@ -134,14 +169,17 @@ export function FSyncApp() {
             <div key={`${tier}-${mode}`} className={panelFlipClass}>
               {tier === "small" ? (
                 mode === "send" ? (
-                  <SendPanel />
+                  <SendPanel onSwitchToLargeWithFiles={handleSwitchToLargeWithFiles} />
                 ) : (
-                  <ReceivePanel onSwitchToLarge={() => setTier("large")} />
+                  <ReceivePanel onSwitchToLarge={() => switchToTier("large")} />
                 )
               ) : mode === "send" ? (
-                <LargeFileSendPanel />
+                <LargeFileSendPanel
+                  initialFiles={pendingLargeFiles}
+                  onConsumeInitialFiles={consumePendingLargeFiles}
+                />
               ) : (
-                <LargeFileReceivePanel onSwitchToSmall={() => setTier("small")} />
+                <LargeFileReceivePanel onSwitchToSmall={() => switchToTier("small")} />
               )}
             </div>
           </div>

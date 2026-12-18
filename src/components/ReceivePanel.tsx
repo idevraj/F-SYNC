@@ -157,7 +157,7 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
       if (data.mode === "p2p") {
         setFound(null);
         setWrongTierHint(true);
-        setCodeError("Large File P2P Code");
+        setCodeError("Large File Code");
         return;
       }
 
