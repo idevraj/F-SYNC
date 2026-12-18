@@ -78,14 +78,14 @@ export function SlotDigitBubble({
     <div
       className={`glass-digit relative overflow-hidden flex h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] items-center justify-center rounded-2xl transition-colors duration-300 ${
         locked
-          ? "digit-locked-pop border-amber-200/40"
-          : "border-white/25"
+          ? "digit-locked-pop border-amber-500/45"
+          : "border-white/90"
       }`}
     >
       {/* Subtle casino reel window gloss */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/15 to-transparent z-10"
+        className="pointer-events-none absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/50 to-transparent z-10"
       />
 
       {targetDigit === null ? (
@@ -105,7 +105,7 @@ export function SlotDigitBubble({
                 key={`spin-${index}-${i}`}
                 className="h-full w-full shrink-0 flex items-center justify-center"
               >
-                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight text-amber-100/80 blur-[0.5px]">
+                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-800/75 blur-[0.5px]">
                   {digit}
                 </span>
               </div>
@@ -115,7 +115,7 @@ export function SlotDigitBubble({
       ) : skipAnimation || locked ? (
         /* Final locked digit */
         <div className="h-full w-full flex items-center justify-center">
-          <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-b from-white via-amber-50 to-amber-200/90 bg-clip-text text-transparent">
+          <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-b from-slate-950 via-slate-800 to-amber-700 bg-clip-text text-transparent">
             {targetDigit}
           </span>
         </div>
@@ -141,7 +141,7 @@ export function SlotDigitBubble({
                 key={`land-item-${index}-${i}`}
                 className="h-full w-full shrink-0 flex items-center justify-center"
               >
-                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-b from-white via-amber-50 to-amber-200/90 bg-clip-text text-transparent">
+                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight bg-gradient-to-b from-slate-950 via-slate-800 to-amber-700 bg-clip-text text-transparent">
                   {digit}
                 </span>
               </div>

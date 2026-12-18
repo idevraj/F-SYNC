@@ -30,7 +30,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#07080d",
+  themeColor: "#f4efe8",
 };
 
 export default function RootLayout({
@@ -43,7 +43,7 @@ export default function RootLayout({
       lang="en"
       className={`${syne.variable} ${jakarta.variable} ${jetbrains.variable}`}
     >
-      <body className="min-h-screen antialiased selection:bg-amber-500/30 selection:text-white">
+      <body className="min-h-screen antialiased selection:bg-amber-400/30 selection:text-slate-950">
         {children}
       </body>
     </html>
