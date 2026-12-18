@@ -9,10 +9,23 @@ type Mode = "send" | "receive";
 
 export function FSyncApp() {
   const [mode, setMode] = useState<Mode>("send");
+  const [hasSwitched, setHasSwitched] = useState(false);
+
+  const handleModeChange = (nextMode: Mode) => {
+    if (nextMode === mode) return;
+    setHasSwitched(true);
+    setMode(nextMode);
+  };
+
+  const panelFlipClass = !hasSwitched
+    ? ""
+    : mode === "receive"
+      ? "tab-flip-right"
+      : "tab-flip-left";
 
   return (
-    <div className="relative min-h-[100dvh] w-full bg-[#07080d] flex flex-col px-3.5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-10 lg:px-12">
-      {/* Static single-layer GPU-friendly gradient + sand backdrop (allows browser to cache backdrop-filter at 60fps+) */}
+    <div className="relative min-h-[100dvh] w-full bg-[#07080d] flex flex-col px-3.5 pt-[max(1.25rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6 sm:py-10 lg:px-12 select-none">
+      {/* Static single-layer GPU-friendly gradient + sand backdrop */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0"
@@ -42,15 +55,22 @@ export function FSyncApp() {
         {/* Main GlassUI Panel: Centered on Phone; Left side on PC */}
         <main className="order-2 lg:order-1 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 lg:border-l-2 lg:border-l-amber-300/55 relative overflow-hidden">
           <div className="relative z-10">
-            {/* Mode Switcher */}
-            <div className="grid grid-cols-2 gap-1.5 sm:gap-2 rounded-2xl border border-white/12 bg-black/30 p-1 sm:p-1.5 mb-5 sm:mb-7">
+            {/* Sliding-Pill Mode Switcher */}
+            <div className="relative grid grid-cols-2 rounded-2xl border border-white/12 bg-black/30 p-1 sm:p-1.5 mb-5 sm:mb-7">
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1 bottom-1 left-1 sm:top-1.5 sm:bottom-1.5 sm:left-1.5 w-[calc(50%-0.25rem)] sm:w-[calc(50%-0.375rem)] rounded-xl transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  mode === "send"
+                    ? "translate-x-0 bg-gradient-to-r from-amber-300/95 via-orange-400/95 to-fuchsia-400/95 shadow-lg shadow-orange-950/30"
+                    : "translate-x-full bg-gradient-to-r from-cyan-300/95 via-sky-400/95 to-indigo-400/95 shadow-lg shadow-cyan-950/30"
+                }`}
+              />
+
               <button
                 type="button"
-                onClick={() => setMode("send")}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2.5 sm:py-3 text-xs sm:text-sm font-extrabold tracking-wide transition-colors duration-200 active:scale-[0.98] ${
-                  mode === "send"
-                    ? "bg-gradient-to-r from-amber-300/95 via-orange-400/95 to-fuchsia-400/95 text-slate-950 shadow-lg shadow-orange-950/30"
-                    : "text-white/65 hover:text-white hover:bg-white/5"
+                onClick={() => handleModeChange("send")}
+                className={`relative z-10 flex min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2.5 sm:py-3 text-xs sm:text-sm font-extrabold tracking-wide transition-colors duration-200 active:scale-[0.98] ${
+                  mode === "send" ? "text-slate-950" : "text-white/65 hover:text-white"
                 }`}
               >
                 <Send className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -59,11 +79,9 @@ export function FSyncApp() {
 
               <button
                 type="button"
-                onClick={() => setMode("receive")}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2.5 sm:py-3 text-xs sm:text-sm font-extrabold tracking-wide transition-colors duration-200 active:scale-[0.98] ${
-                  mode === "receive"
-                    ? "bg-gradient-to-r from-cyan-300/95 via-sky-400/95 to-indigo-400/95 text-slate-950 shadow-lg shadow-cyan-950/30"
-                    : "text-white/65 hover:text-white hover:bg-white/5"
+                onClick={() => handleModeChange("receive")}
+                className={`relative z-10 flex min-h-[44px] items-center justify-center gap-1.5 sm:gap-2 rounded-xl py-2.5 sm:py-3 text-xs sm:text-sm font-extrabold tracking-wide transition-colors duration-200 active:scale-[0.98] ${
+                  mode === "receive" ? "text-slate-950" : "text-white/65 hover:text-white"
                 }`}
               >
                 <ArrowDownToLine className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
@@ -71,7 +89,7 @@ export function FSyncApp() {
               </button>
             </div>
 
-            <div key={mode} className="tab-panel-enter">
+            <div key={mode} className={panelFlipClass}>
               {mode === "send" ? <SendPanel /> : <ReceivePanel />}
             </div>
           </div>

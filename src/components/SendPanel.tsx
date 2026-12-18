@@ -269,8 +269,8 @@ export function SendPanel() {
 
   if (uploading && selectedFile && !activeTransfer) {
     return (
-      <div className="space-y-6">
-        <div className="glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
+      <div className="smooth-stage-enter space-y-6">
+        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
               <FileIcon className="h-5 w-5 text-amber-200" />
@@ -291,7 +291,7 @@ export function SendPanel() {
           </span>
         </div>
 
-        <div className="text-center space-y-4 py-1">
+        <div className="smooth-item-2 text-center space-y-4 py-1">
           <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             Generating 4-Digit Code
           </p>
@@ -308,11 +308,13 @@ export function SendPanel() {
           </div>
         </div>
 
-        <TransferProgressBar
-          label="F-SYNC Airline is taking off..."
-          stats={uploadStats}
-          variant="upload"
-        />
+        <div className="smooth-item-3">
+          <TransferProgressBar
+            label="F-SYNC Airline is taking off..."
+            stats={uploadStats}
+            variant="upload"
+          />
+        </div>
       </div>
     );
   }
@@ -321,8 +323,8 @@ export function SendPanel() {
     const digits = activeTransfer.code.split("");
     const allLocked = skipRollAnimation || lockedReels >= 4;
     return (
-      <div className="space-y-6">
-        <div className="glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
+      <div className="smooth-stage-enter space-y-6">
+        <div className="smooth-item-1 glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
               <FileIcon className="h-5 w-5 text-amber-200" />
@@ -354,7 +356,7 @@ export function SendPanel() {
           </span>
         </div>
 
-        <div className="text-center space-y-4 py-2">
+        <div className="smooth-item-2 text-center space-y-4 py-2">
           <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             {allLocked ? "Share This 4-Digit Code" : "Locking 4-Digit Code..."}
           </p>
@@ -393,7 +395,7 @@ export function SendPanel() {
           </div>
         </div>
 
-        <div className="glass-subcard rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="smooth-item-3 glass-subcard rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
           <CountdownRing
             expiresAt={activeTransfer.expiresAt}
             onExpire={handleAutoExpire}
@@ -433,15 +435,15 @@ export function SendPanel() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex flex-col">
       {expiredNotice && (
-        <div className="rounded-2xl border border-amber-300/25 bg-amber-400/10 px-4 py-3 text-xs sm:text-sm font-medium text-amber-100">
+        <div className="smooth-stage-enter mb-5 rounded-2xl border border-amber-300/25 bg-amber-400/10 px-4 py-3 text-xs sm:text-sm font-medium text-amber-100">
           Your previous 10-minute transfer expired and was automatically purged from the database.
         </div>
       )}
 
       {error && (
-        <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
+        <div className="smooth-stage-enter mb-5 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
           {error}
         </div>
       )}
@@ -488,46 +490,66 @@ export function SendPanel() {
         </p>
       </div>
 
-      {selectedFile && (
-        <div className="glass-subcard rounded-2xl p-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 border border-white/15">
-              <FileIcon className="h-4.5 w-4.5 text-amber-200" />
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-white">{selectedFile.name}</p>
-              <p className="text-xs font-medium text-white/55">
-                {formatBytes(selectedFile.size)}
-              </p>
-            </div>
-          </div>
+      {/* Smoothly expanding selected-file preview so Send button never jumps */}
+      <div
+        aria-hidden={!selectedFile}
+        className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          selectedFile ? "grid-rows-[1fr] opacity-100 mt-5" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+        }`}
+      >
+        <div className="overflow-hidden">
+          {selectedFile && (
+            <div className="glass-subcard rounded-2xl p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 border border-white/15">
+                  <FileIcon className="h-4.5 w-4.5 text-amber-200" />
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-white">{selectedFile.name}</p>
+                  <p className="text-xs font-medium text-white/55">
+                    {formatBytes(selectedFile.size)}
+                  </p>
+                </div>
+              </div>
 
-          {!uploading && (
-            <button
-              type="button"
-              onClick={() => setSelectedFile(null)}
-              className="rounded-lg p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
-              aria-label="Remove file"
-            >
-              <X className="h-4 w-4" />
-            </button>
+              {!uploading && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFile(null)}
+                  className="rounded-lg p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
+                  aria-label="Remove file"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
 
-      {uploading && (
-        <TransferProgressBar
-          label="F-SYNC Airline is taking off..."
-          stats={uploadStats}
-          variant="upload"
-        />
-      )}
+      {/* Smoothly expanding upload bar */}
+      <div
+        aria-hidden={!uploading}
+        className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          uploading ? "grid-rows-[1fr] opacity-100 mt-5" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+        }`}
+      >
+        <div className="overflow-hidden">
+          {uploading && (
+            <TransferProgressBar
+              label="F-SYNC Airline is taking off..."
+              stats={uploadStats}
+              variant="upload"
+            />
+          )}
+        </div>
+      </div>
 
       <button
         type="button"
         disabled={!selectedFile || uploading}
         onClick={handleUpload}
-        className="w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+        className="mt-5 w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="relative z-10 flex items-center justify-center gap-2">
           {uploading ? (

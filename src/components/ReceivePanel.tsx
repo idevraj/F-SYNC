@@ -335,14 +335,14 @@ export function ReceivePanel() {
 
   if (found) {
     return (
-      <div className="space-y-5 relative">
+      <div className="smooth-stage-enter flex flex-col relative">
         {error && (
-          <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
+          <div className="smooth-stage-enter mb-4 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
             {error}
           </div>
         )}
 
-        {/* Bold Code-Matched Unlock Pop Container */}
+        {/* Bold Code-Matched Expanding Unlock Container */}
         <div key={found.code} className="relative">
           <div
             aria-hidden="true"
@@ -355,7 +355,7 @@ export function ReceivePanel() {
               className="unlock-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-200/25 to-transparent"
             />
 
-            <div className="relative z-10 flex items-center justify-between gap-3">
+            <div className="smooth-item-1 relative z-10 flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-400/25 to-emerald-400/25 border border-cyan-300/40 px-3 py-1 text-[11px] font-extrabold tracking-[0.16em] text-cyan-100 uppercase">
                 <Sparkles className="h-3.5 w-3.5 text-cyan-200" />
                 Code Matched • Unlocked
@@ -373,7 +373,7 @@ export function ReceivePanel() {
               </div>
             </div>
 
-            <div className="relative z-10 flex items-start justify-between gap-3.5">
+            <div className="smooth-item-1 relative z-10 flex items-start justify-between gap-3.5">
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400/30 via-sky-500/25 to-emerald-400/25 border border-cyan-200/30 shadow-lg shadow-cyan-950/40">
                   <FileIcon className="h-5.5 w-5.5 text-cyan-100" />
@@ -399,7 +399,7 @@ export function ReceivePanel() {
               </button>
             </div>
 
-            <div className="relative z-10 border-t border-white/10 pt-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="smooth-item-2 relative z-10 border-t border-white/10 pt-3.5 flex flex-wrap items-center justify-between gap-3">
               <CountdownRing
                 expiresAt={found.expiresAt}
                 compact
@@ -418,19 +418,29 @@ export function ReceivePanel() {
           </div>
         </div>
 
-        {downloadStats && (
-          <TransferProgressBar
-            label={downloadDone ? "Download complete!" : "Downloading file..."}
-            stats={downloadStats}
-            variant="download"
-          />
-        )}
+        {/* Smoothly expanding download progress bar so Download button glides smoothly */}
+        <div
+          aria-hidden={!downloadStats}
+          className={`grid transition-[grid-template-rows,opacity,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            downloadStats ? "grid-rows-[1fr] opacity-100 mt-4" : "grid-rows-[0fr] opacity-0 mt-0 pointer-events-none"
+          }`}
+        >
+          <div className="overflow-hidden">
+            {downloadStats && (
+              <TransferProgressBar
+                label={downloadDone ? "Download complete!" : "Downloading file..."}
+                stats={downloadStats}
+                variant="download"
+              />
+            )}
+          </div>
+        </div>
 
         <button
           type="button"
           onClick={handleDownload}
           disabled={downloading}
-          className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-cyan-300 via-sky-400 to-indigo-400 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-cyan-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:opacity-55"
+          className="smooth-item-3 mt-5 w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-cyan-300 via-sky-400 to-indigo-400 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-cyan-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:opacity-55"
         >
           <span className="flex items-center justify-center gap-2">
             {downloading ? (
