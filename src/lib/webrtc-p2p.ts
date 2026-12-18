@@ -15,13 +15,12 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 ];
 
 let cachedIceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
-let rtcWarmAttempted = false;
+let rtcWarmPromise: Promise<void> | null = null;
 
 export function warmP2PStack(): void {
   warmSupabaseRealtime();
-  if (typeof window === "undefined" || rtcWarmAttempted) return;
-  rtcWarmAttempted = true;
-  void fetch("/api/rtc-config")
+  if (typeof window === "undefined" || rtcWarmPromise) return;
+  rtcWarmPromise = fetch("/api/rtc-config")
     .then(async (res) => {
       if (!res.ok) return;
       const data = (await res.json()) as { iceServers?: unknown };
@@ -32,7 +31,13 @@ export function warmP2PStack(): void {
     .catch(() => {});
 }
 
-function getRtcConfig(): RTCConfiguration {
+async function waitForIceConfig(): Promise<RTCConfiguration> {
+  if (rtcWarmPromise) {
+    await Promise.race([
+      rtcWarmPromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 450)),
+    ]);
+  }
   return {
     iceServers: cachedIceServers,
     iceCandidatePoolSize: 4,
@@ -299,7 +304,7 @@ export function createP2PSenderSession(
     if (channel) {
       const ch = channel;
       channel = null;
-      void ch.unsubscribe().then(() => supabase.removeChannel(ch)).catch(() => {});
+      void supabase.removeChannel(ch).catch(() => {});
     }
   };
 
@@ -414,6 +419,11 @@ export function createP2PSenderSession(
 
   const ensureSignaling = () => {
     if (destroyed || channel) return;
+    try {
+      supabase.realtime.connect();
+    } catch {
+      // Ignore reconnect probe
+    }
     const ch = supabase.channel(channelName, {
       config: { broadcast: { self: false } },
     });
@@ -462,7 +472,10 @@ export function createP2PSenderSession(
         offerInFlight = true;
         const attemptGen = ++handshakeAttemptId;
 
-        const conn = new RTCPeerConnection(getRtcConfig());
+        const rtcConfig = await waitForIceConfig();
+        if (destroyed || attemptGen !== handshakeAttemptId || channel !== ch) return;
+
+        const conn = new RTCPeerConnection(rtcConfig);
         pc = conn;
 
         const dc = conn.createDataChannel("fsync-files", { ordered: true });
@@ -872,7 +885,7 @@ export function createP2PReceiverSession(
     if (channel) {
       const ch = channel;
       channel = null;
-      void ch.unsubscribe().then(() => supabase.removeChannel(ch)).catch(() => {});
+      void supabase.removeChannel(ch).catch(() => {});
     }
   };
 
@@ -913,6 +926,12 @@ export function createP2PReceiverSession(
     stopJoinRetries();
     callbacks.onStatusChange("peer-offline", "Uploader is offline");
   };
+
+  try {
+    supabase.realtime.connect();
+  } catch {
+    // Ignore reconnect probe
+  }
 
   const ch = supabase.channel(channelName, {
     config: { broadcast: { self: false } },
@@ -960,7 +979,7 @@ export function createP2PReceiverSession(
       closeCurrentPeer();
       callbacks.onStatusChange(
         "error",
-        "Could not reach uploader directly (firewall or strict NAT blocked peer link). Tap Retry to try again."
+        "Direct link blocked by hotspot/NAT firewall. Use shared Wi-Fi, Small Files (≤50 MB), or add TURN relay."
       );
     }, 15_000);
   };
@@ -1160,9 +1179,11 @@ export function createP2PReceiverSession(
       if (isIceRestartOffer && pc) {
         conn = pc;
       } else {
+        const rtcConfig = await waitForIceConfig();
+        if (destroyed || channel !== ch) return;
         closeCurrentPeer();
         pendingIce = [];
-        conn = new RTCPeerConnection(getRtcConfig());
+        conn = new RTCPeerConnection(rtcConfig);
         pc = conn;
         armConnectWatchdogs();
 
@@ -1245,7 +1266,18 @@ export function createP2PReceiverSession(
     }
   });
 
+  let isSubscribed = false;
+  const subscribeKickTimer = setTimeout(() => {
+    if (destroyed || isSubscribed || offerReceived || isChannelOpen) return;
+    try {
+      supabase.realtime.connect();
+    } catch {
+      // Ignore reconnect probe
+    }
+  }, 4500);
+
   subscribeWatchdog = setTimeout(() => {
+    clearTimeout(subscribeKickTimer);
     if (destroyed || offerReceived || isChannelOpen) return;
     stopJoinRetries();
     releaseSignaling();
@@ -1253,11 +1285,13 @@ export function createP2PReceiverSession(
       "error",
       "Could not reach live signaling channel. Check internet and tap Retry."
     );
-  }, 11_000);
+  }, 15_000);
 
   ch.subscribe((status) => {
     if (destroyed || channel !== ch) return;
     if (status === "SUBSCRIBED") {
+      isSubscribed = true;
+      clearTimeout(subscribeKickTimer);
       sendSignal({ kind: "join", peerId: myPeerId });
       let attempts = 0;
       stopJoinRetries();
@@ -1298,6 +1332,7 @@ export function createP2PReceiverSession(
 
     destroy() {
       destroyed = true;
+      clearTimeout(subscribeKickTimer);
       stopHeartbeat();
       stopWatchdogs();
       stopJoinRetries();

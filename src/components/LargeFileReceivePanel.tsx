@@ -427,19 +427,6 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           </div>
         )}
 
-        {error && (
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-100">
-            <span>{error}</span>
-            <button
-              type="button"
-              onClick={() => connectDirect(activeCode, manifestFiles, totalSize)}
-              className="shrink-0 rounded-xl border border-rose-300/40 bg-rose-400/20 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-rose-400/35 active:scale-[0.97]"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
         {showHugeBlobWarning && (
           <div className="rounded-2xl border border-cyan-400/35 bg-cyan-500/12 px-3.5 py-2.5 text-xs font-medium text-cyan-100">
             File exceeds {formatBytes(LARGE_BLOB_WARN_BYTES)}. Chrome or Edge is recommended for saving 10 GB+ files directly to disk.
@@ -565,7 +552,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
               {isConnected
                 ? "Connected • Waiting for uploader to click Send"
                 : isOffline || connStatus === "error"
-                  ? statusMessage || "Connection interrupted"
+                  ? error || statusMessage || "Connection interrupted"
                   : "Establishing direct stream..."}
             </span>
           )}
