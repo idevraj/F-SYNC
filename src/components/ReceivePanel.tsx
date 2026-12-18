@@ -85,15 +85,21 @@ async function downloadFileWithProgress(
 export function ReceivePanel() {
   const [digits, setDigits] = useState<string[]>(["", "", "", ""]);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const lookupAbortRef = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
   const [downloadStats, setDownloadStats] = useState<TransferStats | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorShakeKey, setErrorShakeKey] = useState(0);
   const [found, setFound] = useState<FoundTransfer | null>(null);
 
   const lookupCode = useCallback(async (fullCode: string) => {
     if (!/^\d{4}$/.test(fullCode)) return;
+
+    lookupAbortRef.current?.abort();
+    const controller = new AbortController();
+    lookupAbortRef.current = controller;
 
     setLoading(true);
     setError(null);
@@ -105,19 +111,26 @@ export function ReceivePanel() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code: fullCode }),
+        signal: controller.signal,
       });
 
       const data = await res.json();
       if (!res.ok) {
         setFound(null);
-        throw new Error(data.error || "Transfer not found.");
+        setErrorShakeKey((k) => k + 1);
+        throw new Error(data.error || "Invalid or expired 4-digit code.");
       }
 
       setFound(data as FoundTransfer);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       setError(err instanceof Error ? err.message : "Failed to verify code.");
     } finally {
-      setLoading(false);
+      if (lookupAbortRef.current === controller) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -383,7 +396,12 @@ export function ReceivePanel() {
         </p>
       </div>
 
-      <div className="flex items-center justify-center gap-2.5 sm:gap-4">
+      <div
+        key={`pin-row-${errorShakeKey}`}
+        className={`flex items-center justify-center gap-2.5 sm:gap-4 ${
+          errorShakeKey > 0 && error ? "pin-error-shake" : ""
+        }`}
+      >
         {digits.map((digit, idx) => (
           <input
             key={idx}
@@ -402,7 +420,11 @@ export function ReceivePanel() {
             aria-label={`Code digit ${idx + 1}`}
             placeholder="•"
             className={`glass-digit h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] rounded-2xl text-center font-mono text-3xl sm:text-5xl font-extrabold text-white placeholder:text-white/20 outline-none transition focus:border-cyan-300/80 focus:ring-2 focus:ring-cyan-300/30 ${
-              loading ? "border-cyan-300/60 ring-2 ring-cyan-300/30 animate-pulse" : ""
+              loading
+                ? "border-cyan-300/60 ring-2 ring-cyan-300/30 animate-pulse"
+                : error
+                  ? "border-rose-400/70 ring-2 ring-rose-400/30"
+                  : ""
             }`}
           />
         ))}

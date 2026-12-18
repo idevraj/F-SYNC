@@ -374,8 +374,7 @@ export function SendPanel() {
             <button
               type="button"
               onClick={handleCopyCode}
-              disabled={!allLocked}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98] disabled:opacity-45"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98]"
             >
               {copied ? (
                 <>

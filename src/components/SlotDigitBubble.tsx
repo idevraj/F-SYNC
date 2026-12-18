@@ -71,8 +71,8 @@ export function SlotDigitBubble({
     return SPIN_DIGITS.map((d) => String((Number(d) + shift) % 10));
   }, [index]);
 
-  const landDurationMs = 780 + index * 320;
-  const spinDurationMs = 460 + (index % 2) * 70;
+  const landDurationMs = 340 + index * 120;
+  const spinDurationMs = 340 + (index % 2) * 55;
 
   return (
     <div

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, sanitizeFileName } from "@/lib/cleanup";
 import { EXPIRY_MS, MAX_FILE_SIZE_BYTES, STORAGE_BUCKET, formatBytes } from "@/lib/constants";
@@ -56,45 +56,50 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseAdmin();
-
-    // Free up expired 4-digit codes and keep storage/DB within Free Tier limits
-    await cleanupExpiredTransfers(supabase);
-
     const deleteToken = crypto.randomBytes(24).toString("hex");
     const expiresAt = new Date(Date.now() + EXPIRY_MS).toISOString();
+    const storagePath = `${crypto.randomUUID()}/${toAsciiStorageKey(fileName)}`;
 
-    let inserted: { id: string; code: string; storage_path: string; expires_at: string } | null =
-      null;
+    const insertRow = async () => {
+      let cleanedOnCollision = false;
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const code = generateFourDigitCode();
+        const { data, error } = await supabase
+          .from("transfers")
+          .insert({
+            code,
+            file_name: fileName,
+            file_size: fileSize,
+            mime_type: mimeType,
+            storage_path: storagePath,
+            delete_token: deleteToken,
+            uploaded: false,
+            expires_at: expiresAt,
+          })
+          .select("id, code, storage_path, expires_at")
+          .single();
 
-    for (let attempt = 0; attempt < 25; attempt++) {
-      const code = generateFourDigitCode();
-      const storagePath = `${crypto.randomUUID()}/${toAsciiStorageKey(fileName)}`;
+        if (!error && data) {
+          return data;
+        }
 
-      const { data, error } = await supabase
-        .from("transfers")
-        .insert({
-          code,
-          file_name: fileName,
-          file_size: fileSize,
-          mime_type: mimeType,
-          storage_path: storagePath,
-          delete_token: deleteToken,
-          uploaded: false,
-          expires_at: expiresAt,
-        })
-        .select("id, code, storage_path, expires_at")
-        .single();
+        if (error?.code !== "23505") {
+          throw error;
+        }
 
-      if (!error && data) {
-        inserted = data;
-        break;
+        if (!cleanedOnCollision) {
+          cleanedOnCollision = true;
+          await cleanupExpiredTransfers(supabase);
+        }
       }
+      return null;
+    };
 
-      // 23505 = unique_violation on 4-digit code; retry with a new random code
-      if (error?.code !== "23505") {
-        throw error;
-      }
-    }
+    // Run DB insert and signed upload URL generation in parallel to cut startup latency
+    const [inserted, signedResult] = await Promise.all([
+      insertRow(),
+      supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(storagePath),
+    ]);
 
     if (!inserted) {
       return NextResponse.json(
@@ -103,14 +108,16 @@ export async function POST(request: Request) {
       );
     }
 
-    const { data: signedData, error: signError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .createSignedUploadUrl(inserted.storage_path);
-
+    const { data: signedData, error: signError } = signedResult;
     if (signError || !signedData) {
       await supabase.from("transfers").delete().eq("id", inserted.id);
       throw signError ?? new Error("Failed to create signed upload URL.");
     }
+
+    // Run expired cleanup asynchronously after responding
+    after(async () => {
+      await cleanupExpiredTransfers(supabase).catch(() => {});
+    });
 
     return NextResponse.json({
       id: inserted.id,

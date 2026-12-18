@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, deleteTransferRecord } from "@/lib/cleanup";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
@@ -27,8 +27,8 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseAdmin();
-    await cleanupExpiredTransfers(supabase);
 
+    // Query immediately by indexed (code, uploaded) without blocking on background cleanup
     const { data, error } = await supabase
       .from("transfers")
       .select("id, code, file_name, file_size, mime_type, storage_path, expires_at, download_count")
@@ -41,19 +41,29 @@ export async function POST(request: Request) {
     }
 
     if (!data) {
+      after(async () => {
+        await cleanupExpiredTransfers(supabase).catch(() => {});
+      });
       return NextResponse.json(
-        { error: "No active file found for that 4-digit code. It may have expired." },
+        { error: "Invalid or expired 4-digit code." },
         { status: 404 }
       );
     }
 
     if (new Date(data.expires_at).getTime() <= Date.now()) {
-      await deleteTransferRecord(supabase, data.id, data.storage_path);
+      after(async () => {
+        await deleteTransferRecord(supabase, data.id, data.storage_path).catch(() => {});
+        await cleanupExpiredTransfers(supabase).catch(() => {});
+      });
       return NextResponse.json(
-        { error: "This transfer has expired and was automatically deleted." },
+        { error: "This transfer has expired and was deleted." },
         { status: 410 }
       );
     }
+
+    after(async () => {
+      await cleanupExpiredTransfers(supabase).catch(() => {});
+    });
 
     return NextResponse.json({
       code: data.code,
