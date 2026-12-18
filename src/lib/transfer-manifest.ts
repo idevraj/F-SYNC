@@ -1,6 +1,7 @@
 export const MAX_FILES_PER_TRANSFER = 20;
 const MANIFEST_PREFIX = "manifest:";
 export const P2P_PREFIX = "p2p:";
+export const R2_PREFIX = "r2:";
 
 export interface ManifestFileEntry {
   name: string;
@@ -16,47 +17,62 @@ export interface TransferRowLike {
   storage_path: string;
 }
 
-export function isP2PTransferRow(row: Pick<TransferRowLike, "mime_type" | "storage_path">): boolean {
+export function isR2TransferRow(
+  row: Pick<TransferRowLike, "mime_type" | "storage_path">
+): boolean {
+  return (
+    row.mime_type === "application/x-fsync-r2" ||
+    row.storage_path.startsWith(R2_PREFIX)
+  );
+}
+
+export function isLegacyP2PRow(
+  row: Pick<TransferRowLike, "mime_type" | "storage_path">
+): boolean {
   return (
     row.mime_type === "application/x-fsync-p2p" ||
     row.storage_path.startsWith(P2P_PREFIX)
   );
 }
 
-export interface P2PManifestEntry {
+export interface R2ManifestFileEntry {
   name: string;
   size: number;
   mimeType: string;
+  r2Key: string;
 }
 
-export function serializeP2PStorage(
+export function serializeR2Storage(
   batchId: string,
-  entries: Array<{ fileName: string; fileSize: number; mimeType: string }>
+  entries: Array<{ fileName: string; fileSize: number; mimeType: string; r2Key: string }>,
+  ready: boolean
 ): string {
-  const files: P2PManifestEntry[] = entries.map((e) => ({
+  const files: R2ManifestFileEntry[] = entries.map((e) => ({
     name: e.fileName.slice(0, 140),
     size: e.fileSize,
     mimeType: e.mimeType || "application/octet-stream",
+    r2Key: e.r2Key,
   }));
   const totalSize = entries.reduce((sum, e) => sum + e.fileSize, 0);
-  return `${P2P_PREFIX}${JSON.stringify({ id: batchId, totalSize, files })}`;
+  return `${R2_PREFIX}${JSON.stringify({ id: batchId, totalSize, ready, files })}`;
 }
 
-export function parseP2PStorage(
+export function parseR2Storage(
   storagePathField: string,
   fallbackName: string
-): { totalSize: number; files: P2PManifestEntry[] } {
-  if (storagePathField.startsWith(P2P_PREFIX)) {
-    const raw = storagePathField.slice(P2P_PREFIX.length);
-    if (raw.startsWith("{")) {
-      try {
-        const parsed = JSON.parse(raw) as {
-          totalSize?: unknown;
-          files?: unknown;
-        };
-        if (Array.isArray(parsed.files) && parsed.files.length > 0) {
-          const files: P2PManifestEntry[] = parsed.files.map((item) => {
-            const entry = (item ?? {}) as Partial<P2PManifestEntry>;
+): { batchId: string; totalSize: number; ready: boolean; files: R2ManifestFileEntry[] } {
+  if (storagePathField.startsWith(R2_PREFIX)) {
+    const raw = storagePathField.slice(R2_PREFIX.length);
+    try {
+      const parsed = JSON.parse(raw) as {
+        id?: unknown;
+        totalSize?: unknown;
+        ready?: unknown;
+        files?: unknown;
+      };
+      const files: R2ManifestFileEntry[] = Array.isArray(parsed.files)
+        ? parsed.files.map((item) => {
+            const entry = (item ?? {}) as Partial<R2ManifestFileEntry>;
             return {
               name: typeof entry.name === "string" && entry.name ? entry.name : "file",
               size: typeof entry.size === "number" && entry.size >= 0 ? entry.size : 0,
@@ -64,26 +80,39 @@ export function parseP2PStorage(
                 typeof entry.mimeType === "string" && entry.mimeType
                   ? entry.mimeType
                   : "application/octet-stream",
+              r2Key: typeof entry.r2Key === "string" ? entry.r2Key : "",
             };
-          });
-          const totalSize =
-            typeof parsed.totalSize === "number" && parsed.totalSize > 0
-              ? parsed.totalSize
-              : files.reduce((s, f) => s + f.size, 0);
-          return { totalSize, files };
-        }
-      } catch {
-        // Ignore malformed legacy payload and fall through
-      }
+          })
+        : [];
+      const totalSize =
+        typeof parsed.totalSize === "number" && parsed.totalSize > 0
+          ? parsed.totalSize
+          : files.reduce((s, f) => s + f.size, 0);
+      return {
+        batchId: typeof parsed.id === "string" ? parsed.id : "",
+        totalSize,
+        ready: parsed.ready === true,
+        files,
+      };
+    } catch {
+      // Fall through cleanly
     }
   }
 
   return {
+    batchId: "",
     totalSize: 0,
+    ready: false,
     files: fallbackName
-      ? [{ name: fallbackName, size: 0, mimeType: "application/octet-stream" }]
+      ? [{ name: fallbackName, size: 0, mimeType: "application/octet-stream", r2Key: "" }]
       : [],
   };
+}
+
+export function extractR2Keys(storagePathField: string): string[] {
+  if (!storagePathField || !storagePathField.startsWith(R2_PREFIX)) return [];
+  const parsed = parseR2Storage(storagePathField, "");
+  return parsed.files.map((f) => f.r2Key).filter(Boolean);
 }
 
 export function serializeTransferStorage(entries: ManifestFileEntry[]): string {
@@ -94,7 +123,13 @@ export function serializeTransferStorage(entries: ManifestFileEntry[]): string {
 }
 
 export function extractStoragePaths(storagePathField: string): string[] {
-  if (!storagePathField || storagePathField.startsWith(P2P_PREFIX)) return [];
+  if (
+    !storagePathField ||
+    storagePathField.startsWith(R2_PREFIX) ||
+    storagePathField.startsWith(P2P_PREFIX)
+  ) {
+    return [];
+  }
   if (!storagePathField.startsWith(MANIFEST_PREFIX)) {
     return [storagePathField];
   }

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { STORAGE_BUCKET } from "./constants";
-import { extractStoragePaths } from "./transfer-manifest";
+import { deleteR2Objects } from "./r2-client";
+import { extractR2Keys, extractStoragePaths } from "./transfer-manifest";
 
 interface ExpiredRow {
   id: string;
@@ -29,33 +30,40 @@ export async function cleanupExpiredTransfers(
   }
 
   const rows = expired as ExpiredRow[];
-  const allPaths = rows.flatMap((row) => extractStoragePaths(row.storage_path));
+  const allStoragePaths = rows.flatMap((row) => extractStoragePaths(row.storage_path));
+  const allR2Keys = rows.flatMap((row) => extractR2Keys(row.storage_path));
 
   let removableIds: string[] = [];
 
-  if (allPaths.length === 0) {
+  if (allStoragePaths.length === 0 && allR2Keys.length === 0) {
     removableIds = rows.map((r) => r.id);
   } else {
-    const { error: batchRemoveError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .remove(allPaths);
+    const storageOk =
+      allStoragePaths.length === 0 ||
+      !(await supabase.storage.from(STORAGE_BUCKET).remove(allStoragePaths)).error;
+    const r2Ok = allR2Keys.length === 0 || (await deleteR2Objects(allR2Keys));
 
-    if (!batchRemoveError) {
+    if (storageOk && r2Ok) {
       removableIds = rows.map((r) => r.id);
     } else {
       for (const row of rows) {
         const rowPaths = extractStoragePaths(row.storage_path);
-        if (rowPaths.length === 0) {
-          removableIds.push(row.id);
-          continue;
+        const rowR2Keys = extractR2Keys(row.storage_path);
+
+        let rowStorageOk = true;
+        if (rowPaths.length > 0) {
+          const { error: singleError } = await supabase.storage
+            .from(STORAGE_BUCKET)
+            .remove(rowPaths);
+          rowStorageOk = !singleError;
+          if (singleError) {
+            console.error("[F-SYNC Cleanup] Storage remove failed:", rowPaths, singleError);
+          }
         }
-        const { error: singleError } = await supabase.storage
-          .from(STORAGE_BUCKET)
-          .remove(rowPaths);
-        if (!singleError) {
+
+        const rowR2Ok = rowR2Keys.length === 0 || (await deleteR2Objects(rowR2Keys));
+        if (rowStorageOk && rowR2Ok) {
           removableIds.push(row.id);
-        } else {
-          console.error("[F-SYNC Cleanup] Storage remove failed:", rowPaths, singleError);
         }
       }
     }
@@ -152,6 +160,14 @@ export async function deleteTransferRecord(
 
     if (storageError) {
       console.error("[F-SYNC Delete] Storage remove failed:", paths, storageError);
+      return false;
+    }
+  }
+
+  const r2Keys = extractR2Keys(storagePathField);
+  if (r2Keys.length > 0) {
+    const r2Ok = await deleteR2Objects(r2Keys);
+    if (!r2Ok) {
       return false;
     }
   }

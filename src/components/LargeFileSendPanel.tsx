@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Check,
   CloudUpload,
   Copy,
@@ -10,23 +9,29 @@ import {
   Loader2,
   Lock,
   RotateCcw,
-  Send,
   Trash2,
   X,
 } from "lucide-react";
 import { formatBytes } from "@/lib/constants";
+import {
+  type CompletedMultipartResult,
+  type R2UploadTarget,
+  createR2LiveChannel,
+  uploadFileToR2Presigned,
+  warmR2Stack,
+} from "@/lib/r2-transfer";
 import { MAX_FILES_PER_TRANSFER } from "@/lib/transfer-manifest";
 import { createSpeedTracker } from "@/lib/transfer-progress";
-import {
-  type P2PSenderStatus,
-  createP2PSenderSession,
-  warmP2PStack,
-} from "@/lib/webrtc-p2p";
 import { CountdownRing } from "./CountdownRing";
 import { ElapsedTimer } from "./ElapsedTimer";
 import { HeartbeatStatusBar } from "./HeartbeatStatusBar";
 import { type ReelDirection, SlotDigitBubble } from "./SlotDigitBubble";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
+
+const MAX_R2_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+
+type SendPhase = "uploading" | "finalizing" | "ready" | "error";
+type FileItemStatus = "queued" | "sending" | "done";
 
 interface LockedSessionMeta {
   id: string;
@@ -36,8 +41,6 @@ interface LockedSessionMeta {
   files: File[];
   totalSize: number;
 }
-
-type FileItemStatus = "queued" | "sending" | "done";
 
 interface LargeFileSendPanelProps {
   initialFiles?: File[];
@@ -59,16 +62,19 @@ export function LargeFileSendPanel({
   onConsumeInitialFiles,
 }: LargeFileSendPanelProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const p2pSessionRef = useRef<ReturnType<typeof createP2PSenderSession> | null>(null);
+  const liveChannelRef = useRef<ReturnType<typeof createR2LiveChannel> | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const activeMultipartsRef = useRef<Array<{ r2Key: string; uploadId: string }>>([]);
 
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [expiredNotice, setExpiredNotice] = useState(false);
 
   const [lockedSession, setLockedSession] = useState<LockedSessionMeta | null>(null);
-  const [connStatus, setConnStatus] = useState<P2PSenderStatus>("waiting");
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [phase, setPhase] = useState<SendPhase>("uploading");
+  const [peerConnected, setPeerConnected] = useState(false);
   const [heartbeatMs, setHeartbeatMs] = useState<number | null>(null);
 
   const [reelDirections, setReelDirections] = useState<
@@ -84,52 +90,58 @@ export function LargeFileSendPanel({
 
   const totalSelectedBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
 
-  // Pre-warm Supabase Realtime & ICE stack as soon as Large Files panel mounts
   useEffect(() => {
-    warmP2PStack();
+    warmR2Stack();
     void fetch("/api/warmup").catch(() => {});
   }, []);
 
-  // Accept files handed over from the Small Files >50 MB suggestion strip
   useEffect(() => {
     if (initialFiles && initialFiles.length > 0 && !lockedSession) {
       setSelectedFiles(initialFiles);
       onConsumeInitialFiles?.();
-      warmP2PStack();
+      warmR2Stack();
       void fetch("/api/warmup").catch(() => {});
     }
   }, [initialFiles, lockedSession, onConsumeInitialFiles]);
 
-  const cleanupRemoteReservation = useCallback((id: string, deleteToken: string) => {
-    void fetch(`/api/transfers/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      keepalive: true,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ deleteToken }),
-    }).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const onBeforeUnload = () => {
-      p2pSessionRef.current?.notifyClosing();
-      if (lockedSession) {
-        cleanupRemoteReservation(lockedSession.id, lockedSession.deleteToken);
+  const cleanupRemoteSession = useCallback(
+    (id: string, deleteToken: string) => {
+      const aborts = activeMultipartsRef.current;
+      if (aborts.length > 0) {
+        activeMultipartsRef.current = [];
+        void fetch("/api/transfers/r2-complete", {
+          method: "POST",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id,
+            deleteToken,
+            action: "abort-multipart",
+            aborts,
+          }),
+        }).catch(() => {});
       }
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-    };
-  }, [lockedSession, cleanupRemoteReservation]);
+
+      void fetch(`/api/transfers/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deleteToken }),
+      }).catch(() => {});
+    },
+    []
+  );
 
   useEffect(() => {
     return () => {
-      p2pSessionRef.current?.destroy();
+      uploadAbortRef.current?.abort();
+      liveChannelRef.current?.destroy();
     };
   }, []);
 
   const addFiles = (incoming: FileList | File[] | null) => {
     setError(null);
+    setExpiredNotice(false);
     if (!incoming) return;
     const list = Array.from(incoming);
     if (list.length === 0) return;
@@ -154,25 +166,35 @@ export function LargeFileSendPanel({
       return;
     }
 
+    const total = merged.reduce((s, f) => s + f.size, 0);
+    if (total > MAX_R2_BYTES) {
+      setError(`Total size exceeds the ${formatBytes(MAX_R2_BYTES)} R2 free-tier limit.`);
+      return;
+    }
+
     setSelectedFiles(merged);
-    warmP2PStack();
+    warmR2Stack();
     void fetch("/api/warmup").catch(() => {});
   };
 
-  const handleReady = async () => {
+  const handleReadyAndUpload = async () => {
     if (selectedFiles.length === 0 || preparing) return;
 
     setPreparing(true);
     setError(null);
+    setExpiredNotice(false);
     setReelDirections(pickRandomDirections());
+
+    const filesSnapshot = [...selectedFiles];
+    const totalSize = filesSnapshot.reduce((s, f) => s + f.size, 0);
 
     try {
       const res = await fetch("/api/transfers/init", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          mode: "p2p",
-          files: selectedFiles.map((f) => ({
+          mode: "r2",
+          files: filesSnapshot.map((f) => ({
             fileName: f.name,
             fileSize: f.size,
             mimeType: f.type || "application/octet-stream",
@@ -182,107 +204,146 @@ export function LargeFileSendPanel({
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || "Could not initialize transfer.");
+        throw new Error(data.error || "Could not initialize R2 transfer.");
       }
 
-      const filesSnapshot = [...selectedFiles];
-      const totalSize = filesSnapshot.reduce((s, f) => s + f.size, 0);
+      const targets = (data.files ?? []) as R2UploadTarget[];
+      activeMultipartsRef.current = targets
+        .filter((t) => t.multipart && t.uploadId)
+        .map((t) => ({ r2Key: t.r2Key, uploadId: t.uploadId! }));
 
-      setLockedSession({
+      const session: LockedSessionMeta = {
         id: data.id,
         code: data.code,
         deleteToken: data.deleteToken,
         expiresAt: data.expiresAt,
         files: filesSnapshot,
         totalSize,
-      });
-      setConnStatus("waiting");
-      setStatusMessage(null);
+      };
+
+      setLockedSession(session);
+      setPhase("uploading");
+      setPeerConnected(false);
       setHeartbeatMs(null);
       setFileStatuses(filesSnapshot.map(() => "queued"));
-      setTransferStats(null);
-      setTransferStartedAt(null);
+      setCurrentFileIdx(0);
+      setTransferStartedAt(Date.now());
       setTransferStoppedAt(null);
+      setTransferStats({
+        percent: 0,
+        loadedBytes: 0,
+        totalBytes: totalSize,
+        speedBps: 0,
+      });
+      setPreparing(false);
 
-      const tracker = createSpeedTracker(totalSize);
-      let lastTrackedFileIdx = -1;
-      let lastTrackedDone = false;
-
-      p2pSessionRef.current?.destroy();
-      p2pSessionRef.current = createP2PSenderSession(data.code, filesSnapshot, {
-        onStatusChange: (status, msg) => {
-          setConnStatus(status);
-          setStatusMessage(msg ?? null);
-          if (status === "error" && msg) {
-            setError(msg);
-          } else if (status === "connected" || status === "sending") {
-            setError(null);
-          }
-          if (status === "completed") {
-            setTransferStoppedAt(Date.now());
-            cleanupRemoteReservation(data.id, data.deleteToken);
-          } else if (status === "peer-offline") {
-            setHeartbeatMs(null);
-            setTransferStoppedAt((prev) => prev ?? Date.now());
-          }
+      liveChannelRef.current?.destroy();
+      liveChannelRef.current = createR2LiveChannel(data.code, "sender", {
+        onPeerPresence: (connected) => {
+          setPeerConnected(connected);
+          if (!connected) setHeartbeatMs(null);
         },
         onHeartbeat: (ms) => setHeartbeatMs(ms),
-        onProgress: (batchSent, fileIndex, _fileSent, fileDone) => {
-          if (fileIndex !== lastTrackedFileIdx || fileDone !== lastTrackedDone) {
-            lastTrackedFileIdx = fileIndex;
-            lastTrackedDone = fileDone;
-            setCurrentFileIdx(fileIndex);
-            setFileStatuses((prev) =>
-              prev.map((st, idx) =>
-                idx < fileIndex
-                  ? "done"
-                  : idx === fileIndex
-                    ? fileDone
-                      ? "done"
-                      : "sending"
-                    : st
-              )
-            );
-          }
-          setTransferStats(
-            tracker.sample(
-              batchSent,
-              fileDone && fileIndex === filesSnapshot.length - 1
-            )
-          );
-        },
       });
+
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+
+      const tracker = createSpeedTracker(totalSize);
+      const completedMultiparts: CompletedMultipartResult[] = [];
+      let completedBytes = 0;
+      let lastUiEmit = 0;
+      let lastBroadcastEmit = 0;
+
+      for (let i = 0; i < filesSnapshot.length; i++) {
+        const file = filesSnapshot[i];
+        const target = targets[i];
+        const isLast = i === filesSnapshot.length - 1;
+
+        setCurrentFileIdx(i);
+        setFileStatuses((prev) =>
+          prev.map((st, idx) => (idx === i ? "sending" : st))
+        );
+
+        const mpResult = await uploadFileToR2Presigned(
+          target,
+          file,
+          (fileLoaded) => {
+            const batchLoaded = completedBytes + fileLoaded;
+            const now = performance.now();
+            if (!isLast && now - lastUiEmit < 70 && fileLoaded < file.size) return;
+            if (isLast && now - lastUiEmit < 70 && fileLoaded < file.size) return;
+            lastUiEmit = now;
+
+            const cappedLoaded =
+              isLast && fileLoaded >= file.size
+                ? Math.max(0, totalSize - 1)
+                : batchLoaded;
+            const stats = tracker.sample(cappedLoaded, false);
+            setTransferStats(stats);
+
+            if (now - lastBroadcastEmit >= 250) {
+              lastBroadcastEmit = now;
+              liveChannelRef.current?.sendUploadProgress({
+                ...stats,
+                fileIndex: i,
+              });
+            }
+          },
+          controller.signal
+        );
+
+        if (mpResult) {
+          completedMultiparts.push(mpResult);
+        }
+
+        completedBytes += file.size;
+        setFileStatuses((prev) =>
+          prev.map((st, idx) => (idx === i ? "done" : st))
+        );
+      }
+
+      setPhase("finalizing");
+      const completeRes = await fetch("/api/transfers/r2-complete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: data.id,
+          deleteToken: data.deleteToken,
+          multiparts: completedMultiparts,
+        }),
+      });
+      const completeData = await completeRes.json();
+      if (!completeRes.ok) {
+        throw new Error(completeData.error || "Could not finalize R2 upload.");
+      }
+
+      activeMultipartsRef.current = [];
+      setLockedSession((prev) =>
+        prev ? { ...prev, expiresAt: completeData.expiresAt || prev.expiresAt } : prev
+      );
+      setTransferStats(tracker.sample(totalSize, true));
+      setTransferStoppedAt(Date.now());
+      setPhase("ready");
+      liveChannelRef.current?.sendUploadReady();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to prepare transfer.");
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      setPhase("error");
+      setTransferStoppedAt(Date.now());
+      setError(err instanceof Error ? err.message : "Upload to R2 failed.");
     } finally {
       setPreparing(false);
     }
   };
 
-  const handleStartSend = async () => {
-    if (!p2pSessionRef.current || !lockedSession || connStatus !== "connected") return;
-    setError(null);
-    setTransferStartedAt(Date.now());
-    setTransferStoppedAt(null);
-    setTransferStats({
-      percent: 0,
-      loadedBytes: 0,
-      totalBytes: lockedSession.totalSize,
-      speedBps: 0,
-    });
-
-    try {
-      await p2pSessionRef.current.startSending();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Transfer interrupted.");
-    }
-  };
-
-  const handleCancelOrNew = () => {
-    p2pSessionRef.current?.destroy();
-    p2pSessionRef.current = null;
+  const handleDeleteOrCancel = () => {
+    uploadAbortRef.current?.abort();
+    liveChannelRef.current?.destroy();
+    liveChannelRef.current = null;
     if (lockedSession) {
-      cleanupRemoteReservation(lockedSession.id, lockedSession.deleteToken);
+      cleanupRemoteSession(lockedSession.id, lockedSession.deleteToken);
     }
     setLockedSession(null);
     setSelectedFiles([]);
@@ -290,8 +351,26 @@ export function LargeFileSendPanel({
     setTransferStartedAt(null);
     setTransferStoppedAt(null);
     setHeartbeatMs(null);
+    setPeerConnected(false);
     setError(null);
   };
+
+  const handleAutoExpire = useCallback(() => {
+    uploadAbortRef.current?.abort();
+    liveChannelRef.current?.destroy();
+    liveChannelRef.current = null;
+    if (lockedSession) {
+      cleanupRemoteSession(lockedSession.id, lockedSession.deleteToken);
+    }
+    setLockedSession(null);
+    setSelectedFiles([]);
+    setTransferStats(null);
+    setTransferStartedAt(null);
+    setTransferStoppedAt(null);
+    setHeartbeatMs(null);
+    setPeerConnected(false);
+    setExpiredNotice(true);
+  }, [lockedSession, cleanupRemoteSession]);
 
   const handleCopyCode = async () => {
     if (!lockedSession) return;
@@ -306,50 +385,32 @@ export function LargeFileSendPanel({
 
   if (lockedSession) {
     const digits = lockedSession.code.split("");
-    const isTransferActive = connStatus === "sending";
-    const isCompleted = connStatus === "completed";
-    const isOffline = connStatus === "peer-offline";
-    const isConnected = connStatus === "connected";
+    const isUploading = phase === "uploading" || phase === "finalizing";
+    const isReady = phase === "ready";
+    const isError = phase === "error";
 
-    const statusLabel =
-      connStatus === "waiting"
-        ? "Waiting to connect..."
-        : isConnected
-          ? "User connected"
-          : isTransferActive
-            ? "Sending live..."
-            : isCompleted
-              ? "Transfer complete!"
-              : isOffline
-                ? statusMessage || "Downloader is offline"
-                : statusMessage || "Connection error";
+    const statusLabel = isError
+      ? error || "Upload interrupted"
+      : peerConnected
+        ? isUploading
+          ? "Receiver connected • Uploading live..."
+          : "Receiver connected • Ready to download"
+        : isUploading
+          ? "Uploading to R2 • Share 4-digit code"
+          : "Ready in Cloud • Waiting for receiver";
 
-    const heartbeatState =
-      isOffline || connStatus === "error"
-        ? "offline"
-        : isCompleted
+    const heartbeatState = isError
+      ? "offline"
+      : peerConnected
+        ? isUploading
+          ? "active"
+          : "connected"
+        : isReady
           ? "completed"
-          : isTransferActive
-            ? "active"
-            : isConnected
-              ? "connected"
-              : "waiting";
+          : "waiting";
 
     return (
       <div className="smooth-stage-enter space-y-4">
-        {!isCompleted && (
-          <div className="flex items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/12 px-3.5 py-2.5 text-xs font-semibold text-amber-100">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
-            <span>Keep this browser and page open until transfer completes.</span>
-          </div>
-        )}
-
-        {error && (
-          <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-100">
-            {error}
-          </div>
-        )}
-
         <HeartbeatStatusBar
           statusLabel={statusLabel}
           state={heartbeatState}
@@ -357,7 +418,7 @@ export function LargeFileSendPanel({
           rightBadge={
             <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] font-mono font-bold uppercase text-white/75">
               <Lock className="h-3 w-3 text-amber-200" />
-              Locked
+              {isReady ? "Live" : "Locked"}
             </span>
           }
         />
@@ -396,7 +457,7 @@ export function LargeFileSendPanel({
                               : "text-white/40"
                         }`}
                       >
-                        {st === "done" ? "Done" : st === "sending" ? "Sending" : "Ready"}
+                        {st === "done" ? "Done" : st === "sending" ? "Sending" : "Queued"}
                       </span>
                     </span>
                   </div>
@@ -407,48 +468,48 @@ export function LargeFileSendPanel({
         </div>
 
         {/* 4-Digit Code Display */}
-        {!isTransferActive && !isCompleted && (
-          <div className="text-center space-y-3 py-1">
-            <div className="flex items-center justify-center gap-2.5 sm:gap-4">
-              {digits.map((digit, index) => (
-                <SlotDigitBubble
-                  key={`lf-${lockedSession.id}-${index}`}
-                  index={index}
-                  targetDigit={digit}
-                  direction={reelDirections[index]}
-                />
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98]"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-300" />
-                  <span className="text-emerald-200">Code Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-amber-200" />
-                  <span>Copy 4-Digit Code</span>
-                </>
-              )}
-            </button>
+        <div className="text-center space-y-3 py-1">
+          <div className="flex items-center justify-center gap-2.5 sm:gap-4">
+            {digits.map((digit, index) => (
+              <SlotDigitBubble
+                key={`r2-${lockedSession.id}-${index}`}
+                index={index}
+                targetDigit={digit}
+                direction={reelDirections[index]}
+              />
+            ))}
           </div>
-        )}
 
-        {/* Active Transfer Progress */}
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98]"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-300" />
+                <span className="text-emerald-200">Code Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-amber-200" />
+                <span>Copy 4-Digit Code</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Upload Telemetry Bar */}
         {transferStats && (
           <TransferProgressBar
             label={
-              isCompleted
-                ? "Transfer complete!"
-                : lockedSession.files.length > 1
-                  ? `Sending ${currentFileIdx + 1}/${lockedSession.files.length}: ${lockedSession.files[currentFileIdx]?.name ?? ""}`
-                  : "F-SYNC Airline is taking off..."
+              isReady
+                ? "Uploaded & ready for download!"
+                : phase === "finalizing"
+                  ? "Finalizing & activating 4-digit code..."
+                  : lockedSession.files.length > 1
+                    ? `Uploading ${currentFileIdx + 1}/${lockedSession.files.length}: ${lockedSession.files[currentFileIdx]?.name ?? ""}`
+                    : "F-SYNC Airline is taking off..."
             }
             stats={transferStats}
             variant="upload"
@@ -457,56 +518,53 @@ export function LargeFileSendPanel({
 
         {/* Bottom Timer & Actions Row */}
         <div className="glass-subcard rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-          {transferStartedAt ? (
-            <ElapsedTimer
-              running={isTransferActive}
-              startedAt={transferStartedAt}
-              stoppedAt={transferStoppedAt}
-              label="Transfer Time"
-            />
-          ) : (
+          {isReady ? (
             <CountdownRing
               expiresAt={lockedSession.expiresAt}
               compact
-              onExpire={() => {
-                if (connStatus === "waiting" || connStatus === "peer-offline") {
-                  handleCancelOrNew();
-                  setError("10-minute pairing window expired.");
-                }
-              }}
+              onExpire={handleAutoExpire}
             />
+          ) : (
+            transferStartedAt && (
+              <ElapsedTimer
+                running={isUploading}
+                startedAt={transferStartedAt}
+                stoppedAt={transferStoppedAt}
+                label="Upload Time"
+              />
+            )
           )}
 
           <div className="flex items-center gap-2 ml-auto">
-            {!isTransferActive && !isCompleted && (
-              <button
-                type="button"
-                disabled={!isConnected}
-                onClick={() => void handleStartSend()}
-                className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-2 text-xs sm:text-sm font-display font-extrabold text-slate-950 shadow-lg shadow-orange-950/30 transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Send className="h-4 w-4" />
-                <span>Send</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={handleCancelOrNew}
+              onClick={handleDeleteOrCancel}
               className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 py-2 text-xs font-bold text-rose-200 transition hover:bg-rose-500/25 active:scale-[0.98]"
             >
-              {isCompleted ? (
-                <>
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>New</span>
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Cancel</span>
-                </>
-              )}
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{isReady ? "Delete Now" : "Cancel"}</span>
             </button>
+
+            {isReady && (
+              <button
+                type="button"
+                onClick={() => {
+                  liveChannelRef.current?.destroy();
+                  liveChannelRef.current = null;
+                  setLockedSession(null);
+                  setSelectedFiles([]);
+                  setTransferStats(null);
+                  setTransferStartedAt(null);
+                  setTransferStoppedAt(null);
+                  setHeartbeatMs(null);
+                  setPeerConnected(false);
+                }}
+                className="min-h-[42px] inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 py-2 text-xs font-bold text-white/80 transition hover:bg-white/14 hover:text-white active:scale-[0.98]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>New</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -515,6 +573,12 @@ export function LargeFileSendPanel({
 
   return (
     <div className="flex flex-col">
+      {expiredNotice && (
+        <div className="smooth-stage-enter mb-4 rounded-2xl border border-amber-300/25 bg-amber-400/10 px-4 py-3 text-xs sm:text-sm font-medium text-amber-100">
+          Your previous 10-minute large transfer expired and was purged automatically.
+        </div>
+      )}
+
       {error && (
         <div className="smooth-stage-enter mb-4 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
           {error}
@@ -567,7 +631,7 @@ export function LargeFileSendPanel({
           {selectedFiles.length > 0 ? "Add more large files" : "Drop large files here"}
         </p>
         <p className="mt-1 text-xs sm:text-sm font-medium text-white/50">
-          Share 10 GB+ files directly
+          Share 10 GB+ files • Works on 4G/5G & Wi-Fi
         </p>
       </div>
 
@@ -636,20 +700,20 @@ export function LargeFileSendPanel({
       <button
         type="button"
         disabled={selectedFiles.length === 0 || preparing}
-        onClick={() => void handleReady()}
+        onClick={() => void handleReadyAndUpload()}
         className="mt-5 w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="flex items-center justify-center gap-2">
           {preparing ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin" />
-              <span>Locking...</span>
+              <span>Preparing...</span>
             </>
           ) : (
             <>
               <Lock className="h-4.5 w-4.5" />
               <span>
-                {selectedFiles.length > 1 ? `Ready (${selectedFiles.length} files)` : "Ready"}
+                {selectedFiles.length > 1 ? `Send (${selectedFiles.length} files)` : "Send"}
               </span>
             </>
           )}

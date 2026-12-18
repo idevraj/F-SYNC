@@ -48,7 +48,7 @@ Deno.serve(async (req: Request) => {
   const paths = expired
     .flatMap((row) => {
       const sp = row.storage_path || "";
-      if (!sp || sp.startsWith("p2p:")) return [];
+      if (!sp || sp.startsWith("p2p:") || sp.startsWith("r2:")) return [];
       if (!sp.startsWith("manifest:")) return [sp];
       try {
         const parsed = JSON.parse(sp.slice("manifest:".length));

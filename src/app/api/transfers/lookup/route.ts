@@ -3,10 +3,12 @@ import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, deleteTransferRecord } from "@/lib/cleanup";
 import { STORAGE_BUCKET } from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { createR2PresignedGetUrl } from "@/lib/r2-client";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import {
-  isP2PTransferRow,
-  parseP2PStorage,
+  isLegacyP2PRow,
+  isR2TransferRow,
+  parseR2Storage,
   parseTransferFiles,
 } from "@/lib/transfer-manifest";
 
@@ -70,14 +72,42 @@ export async function POST(request: Request) {
       await cleanupExpiredTransfers(supabase).catch(() => {});
     });
 
-    if (isP2PTransferRow(data)) {
-      const p2pMeta = parseP2PStorage(data.storage_path, data.file_name);
+    if (isLegacyP2PRow(data)) {
+      return NextResponse.json(
+        { error: "Invalid / Expired Code" },
+        { status: 410 }
+      );
+    }
+
+    if (isR2TransferRow(data)) {
+      const r2Meta = parseR2Storage(data.storage_path, data.file_name);
+      const remainingSec = Math.max(
+        60,
+        Math.ceil((new Date(data.expires_at).getTime() - Date.now()) / 1000) + 60
+      );
+
+      const filesWithUrls = await Promise.all(
+        r2Meta.files.map(async (f, index) => ({
+          index,
+          name: f.name,
+          size: f.size,
+          mimeType: f.mimeType,
+          downloadUrl:
+            r2Meta.ready && f.r2Key
+              ? await createR2PresignedGetUrl(f.r2Key, f.name, remainingSec).catch(
+                  () => undefined
+                )
+              : undefined,
+        }))
+      );
+
       return NextResponse.json({
-        mode: "p2p",
+        mode: "r2",
         code: data.code,
         expiresAt: data.expires_at,
-        totalSize: p2pMeta.totalSize,
-        files: p2pMeta.files,
+        totalSize: r2Meta.totalSize,
+        ready: r2Meta.ready,
+        files: filesWithUrls,
       });
     }
 

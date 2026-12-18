@@ -155,7 +155,7 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
         throw new Error(data.error || "Transfer unavailable.");
       }
 
-      if (data.mode === "p2p") {
+      if (data.mode === "r2" || data.mode === "p2p") {
         setFound(null);
         setWrongTierHint(true);
         setCodeError("Large File Code");

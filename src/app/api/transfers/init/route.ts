@@ -4,11 +4,18 @@ import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, sanitizeFileName } from "@/lib/cleanup";
 import { EXPIRY_MS, MAX_FILE_SIZE_BYTES, STORAGE_BUCKET, formatBytes } from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  MAX_R2_TRANSFER_BYTES,
+  R2_MULTIPART_CHUNK_BYTES,
+  R2_SINGLE_PUT_MAX_BYTES,
+  createR2PresignedPutUrl,
+  initR2MultipartUpload,
+} from "@/lib/r2-client";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import {
   MAX_FILES_PER_TRANSFER,
   type ManifestFileEntry,
-  serializeP2PStorage,
+  serializeR2Storage,
   serializeTransferStorage,
 } from "@/lib/transfer-manifest";
 
@@ -77,7 +84,7 @@ export async function POST(request: Request) {
     }
 
     const body = (await request.json().catch(() => null)) as InitBody | null;
-    const isP2P = body?.mode === "p2p";
+    const isR2 = body?.mode === "r2";
     const files = parseInputFiles(body);
 
     if (!files || files.length === 0) {
@@ -102,7 +109,14 @@ export async function POST(request: Request) {
       totalSize += f.fileSize;
     }
 
-    if (!isP2P && totalSize > MAX_FILE_SIZE_BYTES) {
+    if (isR2 && totalSize > MAX_R2_TRANSFER_BYTES) {
+      return NextResponse.json(
+        { error: `Total size exceeds the ${formatBytes(MAX_R2_TRANSFER_BYTES)} R2 free-tier cap.` },
+        { status: 413 }
+      );
+    }
+
+    if (!isR2 && totalSize > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
         { error: `Total size exceeds the ${formatBytes(MAX_FILE_SIZE_BYTES)} free-tier limit.` },
         { status: 413 }
@@ -166,14 +180,58 @@ export async function POST(request: Request) {
       return null;
     };
 
-    if (isP2P) {
-      // Reserve 4-digit PIN + lightweight metadata (1 byte satisfies DB check without Storage)
-      const inserted = await insertRow(
-        1,
-        "application/x-fsync-p2p",
-        serializeP2PStorage(batchId, files),
-        true
-      );
+    if (isR2) {
+      const r2Entries = entries.map((e) => ({
+        fileName: e.name,
+        fileSize: e.size,
+        mimeType: e.mimeType,
+        r2Key: e.storagePath,
+      }));
+
+      const [inserted, presignedUploads] = await Promise.all([
+        insertRow(
+          1,
+          "application/x-fsync-r2",
+          serializeR2Storage(batchId, r2Entries, false),
+          true
+        ),
+        Promise.all(
+          r2Entries.map(async (entry, index) => {
+            if (entry.fileSize <= R2_SINGLE_PUT_MAX_BYTES) {
+              const uploadUrl = await createR2PresignedPutUrl(
+                entry.r2Key,
+                entry.mimeType
+              );
+              return {
+                index,
+                fileName: entry.fileName,
+                fileSize: entry.fileSize,
+                mimeType: entry.mimeType,
+                r2Key: entry.r2Key,
+                multipart: false,
+                uploadUrl,
+              };
+            }
+            const partCount = Math.ceil(entry.fileSize / R2_MULTIPART_CHUNK_BYTES);
+            const { uploadId, partUrls } = await initR2MultipartUpload(
+              entry.r2Key,
+              entry.mimeType,
+              partCount
+            );
+            return {
+              index,
+              fileName: entry.fileName,
+              fileSize: entry.fileSize,
+              mimeType: entry.mimeType,
+              r2Key: entry.r2Key,
+              multipart: true,
+              uploadId,
+              partSize: R2_MULTIPART_CHUNK_BYTES,
+              partUrls,
+            };
+          })
+        ),
+      ]);
 
       if (!inserted) {
         return NextResponse.json(
@@ -189,9 +247,10 @@ export async function POST(request: Request) {
       return NextResponse.json({
         id: inserted.id,
         code: inserted.code,
-        mode: "p2p",
+        mode: "r2",
         deleteToken,
         expiresAt: inserted.expires_at,
+        files: presignedUploads,
       });
     }
 
