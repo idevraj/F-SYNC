@@ -111,13 +111,13 @@ export function isMobileBrowser(): boolean {
 }
 
 function getConcurrency(): number {
-  return isMobileBrowser() ? 4 : 6;
+  return isMobileBrowser() ? 6 : 12;
 }
 
 function chooseDownloadChunkSize(size: number): number {
-  if (size <= 256 * 1024 * 1024) return 8 * 1024 * 1024;
-  if (size <= 2 * 1024 * 1024 * 1024) return 16 * 1024 * 1024;
-  return 32 * 1024 * 1024;
+  if (size <= 128 * 1024 * 1024) return 5 * 1024 * 1024;
+  if (size <= 1024 * 1024 * 1024) return 8 * 1024 * 1024;
+  return 16 * 1024 * 1024;
 }
 
 function putBlobWithProgress(
@@ -226,7 +226,7 @@ export async function uploadFileToR2Presigned(
     target.partUrls.length > 0
   ) {
     const partUrls = target.partUrls;
-    const partSize = target.partSize || 8 * 1024 * 1024;
+    const partSize = target.partSize || 5 * 1024 * 1024;
     const totalParts = partUrls.length;
     const partLoaded = new Float64Array(totalParts);
     const completedParts: Array<{ partNumber: number; etag: string }> = new Array(
@@ -398,8 +398,8 @@ export async function downloadFileFromR2Streamed(
     return "native";
   }
 
-  // Use parallel HTTP Range chunking for files > 16 MiB
-  if (expectedSize > 16 * 1024 * 1024) {
+  // Use parallel HTTP Range chunking for files > 10 MiB
+  if (expectedSize > 10 * 1024 * 1024) {
     const chunkSize = chooseDownloadChunkSize(expectedSize);
     const totalChunks = Math.ceil(expectedSize / chunkSize);
     const chunkLoaded = new Float64Array(totalChunks);

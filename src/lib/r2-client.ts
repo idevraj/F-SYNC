@@ -12,13 +12,13 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
 export const MAX_R2_TRANSFER_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB Free-Tier guard
 export const R2_SINGLE_PUT_MAX_BYTES = Math.floor(4.5 * 1024 * 1024 * 1024); // 4.5 GiB max single PUT
-export const R2_MULTIPART_THRESHOLD_BYTES = 16 * 1024 * 1024; // 16 MiB+ uses parallel multipart chunks
+export const R2_MULTIPART_THRESHOLD_BYTES = 10 * 1024 * 1024; // 10 MiB+ uses parallel multipart chunks
 
 export function chooseR2PartSize(fileSize: number): number | null {
   if (fileSize <= R2_MULTIPART_THRESHOLD_BYTES) return null;
-  if (fileSize <= 256 * 1024 * 1024) return 8 * 1024 * 1024; // 8 MiB chunks
-  if (fileSize <= 2 * 1024 * 1024 * 1024) return 16 * 1024 * 1024; // 16 MiB chunks
-  return 32 * 1024 * 1024; // 32 MiB chunks up to 10 GB
+  if (fileSize <= 128 * 1024 * 1024) return 5 * 1024 * 1024; // 5 MiB parts (R2 min) for max parallelism
+  if (fileSize <= 1024 * 1024 * 1024) return 8 * 1024 * 1024; // 8 MiB parts up to 1 GiB
+  return 16 * 1024 * 1024; // 16 MiB parts up to 10 GB
 }
 
 let cachedClient: S3Client | null = null;

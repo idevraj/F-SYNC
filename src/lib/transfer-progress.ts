@@ -24,7 +24,12 @@ export function createSpeedTracker(totalBytes: number) {
             : instantSpeed;
         lastSampleTime = now;
         lastLoaded = highestLoaded;
-      } else if (dtSec >= 0.65 && dBytes === 0 && !isDone) {
+      } else if (
+        dtSec >= 0.65 &&
+        dBytes === 0 &&
+        !isDone &&
+        highestLoaded < targetMax - 1
+      ) {
         smoothedSpeed = smoothedSpeed * 0.7;
         lastSampleTime = now;
       } else if (smoothedSpeed === 0 && highestLoaded > 0) {
@@ -32,7 +37,7 @@ export function createSpeedTracker(totalBytes: number) {
         smoothedSpeed = highestLoaded / elapsedSec;
       }
 
-      if (isDone && smoothedSpeed <= 0 && highestLoaded > 0) {
+      if (isDone && highestLoaded > 0) {
         const elapsedSec = Math.max(0.03, (now - startedAt) / 1000);
         smoothedSpeed = highestLoaded / elapsedSec;
       }

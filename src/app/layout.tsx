@@ -47,6 +47,11 @@ export default function RootLayout({
     supabaseOrigin = null;
   }
 
+  let r2Origin: string | null = null;
+  if (process.env.R2_BUCKET_NAME && process.env.R2_ACCOUNT_ID) {
+    r2Origin = `https://${process.env.R2_BUCKET_NAME.trim()}.${process.env.R2_ACCOUNT_ID.trim()}.r2.cloudflarestorage.com`;
+  }
+
   return (
     <html
       lang="en"
@@ -57,6 +62,12 @@ export default function RootLayout({
           <>
             <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />
             <link rel="dns-prefetch" href={supabaseOrigin} />
+          </>
+        )}
+        {r2Origin && (
+          <>
+            <link rel="preconnect" href={r2Origin} crossOrigin="anonymous" />
+            <link rel="dns-prefetch" href={r2Origin} />
           </>
         )}
       </head>
