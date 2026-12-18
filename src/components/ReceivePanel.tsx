@@ -250,7 +250,7 @@ export function ReceivePanel() {
     return (
       <div className="space-y-5 relative">
         {error && (
-          <div className="rounded-2xl border border-rose-600/25 bg-rose-500/12 px-4 py-3 text-xs sm:text-sm font-medium text-rose-900">
+          <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
             {error}
           </div>
         )}
@@ -260,20 +260,20 @@ export function ReceivePanel() {
           {/* Expanding shockwave halo on code match */}
           <div
             aria-hidden="true"
-            className="unlock-ring-burst pointer-events-none absolute -inset-1 rounded-[1.75rem] border-2 border-cyan-500/70 shadow-[0_0_32px_rgba(6,182,212,0.3)]"
+            className="unlock-ring-burst pointer-events-none absolute -inset-1 rounded-[1.75rem] border-2 border-cyan-300/75 shadow-[0_0_40px_rgba(34,211,238,0.45)]"
           />
 
-          <div className="vault-unlock-pop glass-subcard relative overflow-hidden rounded-3xl p-4 sm:p-6 space-y-4 border-cyan-500/35">
+          <div className="vault-unlock-pop glass-subcard relative overflow-hidden rounded-3xl p-4 sm:p-6 space-y-4 border-cyan-300/35">
             {/* Specular light sweep across the unlocked card */}
             <div
               aria-hidden="true"
-              className="unlock-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/75 to-transparent"
+              className="unlock-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-200/25 to-transparent"
             />
 
             {/* Match Celebration Banner */}
             <div className="relative z-10 flex items-center justify-between gap-3">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-500/18 to-emerald-500/18 border border-cyan-600/30 px-3 py-1 text-[11px] font-extrabold tracking-[0.16em] text-cyan-900 uppercase">
-                <Sparkles className="h-3.5 w-3.5 text-cyan-700" />
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-400/25 to-emerald-400/25 border border-cyan-300/40 px-3 py-1 text-[11px] font-extrabold tracking-[0.16em] text-cyan-100 uppercase">
+                <Sparkles className="h-3.5 w-3.5 text-cyan-200" />
                 Code Matched • Unlocked
               </span>
 
@@ -281,7 +281,7 @@ export function ReceivePanel() {
                 {found.code.split("").map((digit, i) => (
                   <span
                     key={`matched-${i}`}
-                    className="inline-flex h-7 w-6 items-center justify-center rounded-lg border border-cyan-600/25 bg-cyan-500/15 font-mono text-xs font-extrabold text-cyan-950"
+                    className="inline-flex h-7 w-6 items-center justify-center rounded-lg border border-cyan-300/35 bg-cyan-400/15 font-mono text-xs font-extrabold text-cyan-100"
                   >
                     {digit}
                   </span>
@@ -291,14 +291,14 @@ export function ReceivePanel() {
 
             <div className="relative z-10 flex items-start justify-between gap-3.5">
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400/30 via-sky-400/25 to-emerald-400/25 border border-cyan-600/20 shadow-sm">
-                  <FileIcon className="h-5.5 w-5.5 text-cyan-800" />
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400/30 via-sky-500/25 to-emerald-400/25 border border-cyan-200/30 shadow-lg shadow-cyan-950/40">
+                  <FileIcon className="h-5.5 w-5.5 text-cyan-100" />
                 </div>
                 <div className="min-w-0">
-                  <p className="truncate font-display text-base sm:text-lg font-extrabold text-slate-900">
+                  <p className="truncate font-display text-base sm:text-lg font-extrabold text-white">
                     {found.fileName}
                   </p>
-                  <p className="text-xs font-semibold text-slate-600">
+                  <p className="text-xs font-semibold text-white/60">
                     {formatBytes(found.fileSize)}
                     {found.downloadCount > 0 && ` • ${found.downloadCount} downloaded`}
                   </p>
@@ -308,14 +308,14 @@ export function ReceivePanel() {
               <button
                 type="button"
                 onClick={resetReceive}
-                className="shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-slate-900/12 bg-white/65 p-2 text-slate-600 transition hover:bg-white hover:text-slate-950 active:scale-[0.96]"
+                className="shrink-0 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl border border-white/15 bg-white/8 p-2 text-white/70 transition hover:bg-white/15 hover:text-white active:scale-[0.96]"
                 title="Enter another code"
               >
                 <RotateCcw className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="relative z-10 border-t border-slate-900/10 pt-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative z-10 border-t border-white/10 pt-3.5 flex flex-wrap items-center justify-between gap-3">
               <CountdownRing
                 expiresAt={found.expiresAt}
                 compact
@@ -326,7 +326,7 @@ export function ReceivePanel() {
                 }}
               />
 
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-600/25 bg-emerald-500/15 px-3 py-1 text-[11px] font-bold tracking-wider text-emerald-800 uppercase">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/30 bg-emerald-400/15 px-3 py-1 text-[11px] font-bold tracking-wider text-emerald-200 uppercase">
                 <CheckCircle2 className="h-3.5 w-3.5" />
                 Verified
               </span>
@@ -347,7 +347,7 @@ export function ReceivePanel() {
           type="button"
           onClick={handleDownload}
           disabled={downloading}
-          className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-cyan-300 via-sky-400 to-indigo-400 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-lg shadow-cyan-500/25 transition-all duration-200 hover:brightness-105 active:scale-[0.98] disabled:opacity-55"
+          className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-cyan-300 via-sky-400 to-indigo-400 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-cyan-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:opacity-55"
         >
           <span className="flex items-center justify-center gap-2">
             {downloading ? (
@@ -372,16 +372,16 @@ export function ReceivePanel() {
   return (
     <div className="space-y-6">
       {error && (
-        <div className="rounded-2xl border border-rose-600/25 bg-rose-500/12 px-4 py-3 text-xs sm:text-sm font-medium text-rose-900">
+        <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
           {error}
         </div>
       )}
 
       <div className="text-center space-y-1.5 sm:space-y-2">
-        <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-slate-900">
+        <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white">
           Enter 4-Digit Transfer Code
         </p>
-        <p className="text-xs sm:text-sm font-medium text-slate-600">
+        <p className="text-xs sm:text-sm font-medium text-white/55">
           Type or paste the 4-digit PIN generated by the sender
         </p>
       </div>
@@ -404,8 +404,8 @@ export function ReceivePanel() {
             onPaste={handlePaste}
             aria-label={`Code digit ${idx + 1}`}
             placeholder="•"
-            className={`glass-digit h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] rounded-2xl text-center font-mono text-3xl sm:text-5xl font-extrabold text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-cyan-500/80 focus:ring-2 focus:ring-cyan-500/25 ${
-              loading ? "border-cyan-500/60 ring-2 ring-cyan-500/25 animate-pulse" : ""
+            className={`glass-digit h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] rounded-2xl text-center font-mono text-3xl sm:text-5xl font-extrabold text-white placeholder:text-white/20 outline-none transition focus:border-cyan-300/80 focus:ring-2 focus:ring-cyan-300/30 ${
+              loading ? "border-cyan-300/60 ring-2 ring-cyan-300/30 animate-pulse" : ""
             }`}
           />
         ))}
@@ -415,7 +415,7 @@ export function ReceivePanel() {
         type="button"
         disabled={!codeComplete || loading}
         onClick={() => void lookupCode(digits.join(""))}
-        className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-400 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-lg shadow-orange-500/25 transition-all duration-200 hover:brightness-105 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+        className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="flex items-center justify-center gap-2">
           {loading ? (

@@ -270,27 +270,27 @@ export function SendPanel() {
       <div className="space-y-6">
         <div className="glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/30 via-orange-400/20 to-violet-400/25 border border-slate-900/10">
-              <FileIcon className="h-5 w-5 text-amber-800" />
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
+              <FileIcon className="h-5 w-5 text-amber-200" />
             </div>
             <div className="min-w-0">
-              <p className="truncate font-semibold text-slate-900 text-sm sm:text-base">
+              <p className="truncate font-semibold text-white text-sm sm:text-base">
                 {selectedFile.name}
               </p>
-              <p className="text-xs font-medium text-slate-600">
+              <p className="text-xs font-medium text-white/55">
                 {formatBytes(selectedFile.size)} • Uploading to Supabase
               </p>
             </div>
           </div>
 
-          <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 border border-amber-600/25 px-3 py-1 text-[11px] font-bold tracking-wider text-amber-900 uppercase">
+          <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 border border-amber-300/25 px-3 py-1 text-[11px] font-bold tracking-wider text-amber-200 uppercase">
             <Loader2 className="h-3 w-3 animate-spin" />
             Rolling
           </span>
         </div>
 
         <div className="text-center space-y-4 py-1">
-          <p className="text-xs font-bold tracking-[0.22em] text-amber-800 uppercase">
+          <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             Generating 4-Digit Code
           </p>
 
@@ -322,14 +322,14 @@ export function SendPanel() {
       <div className="space-y-6">
         <div className="glass-subcard rounded-2xl p-4 sm:p-5 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/30 via-orange-400/20 to-violet-400/25 border border-slate-900/10">
-              <FileIcon className="h-5 w-5 text-amber-800" />
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 border border-white/15">
+              <FileIcon className="h-5 w-5 text-amber-200" />
             </div>
             <div className="min-w-0">
-              <p className="truncate font-semibold text-slate-900 text-sm sm:text-base">
+              <p className="truncate font-semibold text-white text-sm sm:text-base">
                 {activeTransfer.fileName}
               </p>
-              <p className="text-xs font-medium text-slate-600">
+              <p className="text-xs font-medium text-white/55">
                 {formatBytes(activeTransfer.fileSize)} •{" "}
                 {allLocked ? "Ready to receive" : "Locking 4-digit PIN..."}
               </p>
@@ -339,13 +339,13 @@ export function SendPanel() {
           <span
             className={`shrink-0 inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold tracking-wider uppercase transition-colors ${
               allLocked
-                ? "bg-emerald-500/15 border-emerald-600/25 text-emerald-800"
-                : "bg-amber-500/15 border-amber-600/25 text-amber-900"
+                ? "bg-emerald-400/15 border-emerald-300/25 text-emerald-200"
+                : "bg-amber-400/15 border-amber-300/25 text-amber-200"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full animate-pulse ${
-                allLocked ? "bg-emerald-600" : "bg-amber-600"
+                allLocked ? "bg-emerald-300" : "bg-amber-300"
               }`}
             />
             {allLocked ? "Live" : "Locking"}
@@ -353,7 +353,7 @@ export function SendPanel() {
         </div>
 
         <div className="text-center space-y-4 py-2">
-          <p className="text-xs font-bold tracking-[0.22em] text-amber-800 uppercase">
+          <p className="text-xs font-bold tracking-[0.22em] text-amber-200/80 uppercase">
             {allLocked ? "Share This 4-Digit Code" : "Locking 4-Digit Code..."}
           </p>
 
@@ -375,16 +375,16 @@ export function SendPanel() {
               type="button"
               onClick={handleCopyCode}
               disabled={!allLocked}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-slate-900/12 bg-white/75 px-4 py-2 text-xs font-bold tracking-wide text-slate-900 shadow-sm transition hover:bg-white active:scale-[0.98] disabled:opacity-45"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98] disabled:opacity-45"
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-700" />
-                  <span className="text-emerald-800">Code Copied</span>
+                  <Check className="h-3.5 w-3.5 text-emerald-300" />
+                  <span className="text-emerald-200">Code Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="h-3.5 w-3.5 text-amber-700" />
+                  <Copy className="h-3.5 w-3.5 text-amber-200" />
                   <span>Copy 4-Digit Code</span>
                 </>
               )}
@@ -403,7 +403,7 @@ export function SendPanel() {
               type="button"
               onClick={handleDeleteNow}
               disabled={deleting}
-              className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-600/25 bg-rose-500/12 px-4 py-2.5 text-xs font-bold tracking-wide text-rose-800 transition hover:bg-rose-500/20 active:scale-[0.98] disabled:opacity-50"
+              className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-rose-400/30 bg-rose-500/15 px-4 py-2.5 text-xs font-bold tracking-wide text-rose-200 transition hover:bg-rose-500/25 active:scale-[0.98] disabled:opacity-50"
             >
               {deleting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -419,7 +419,7 @@ export function SendPanel() {
                 sessionStorage.removeItem(STORAGE_KEY);
                 setActiveTransfer(null);
               }}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-900/12 bg-white/65 px-3.5 py-2.5 text-xs font-bold text-slate-700 transition hover:bg-white hover:text-slate-950 active:scale-[0.98]"
+              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/8 px-3.5 py-2.5 text-xs font-bold text-white/80 transition hover:bg-white/14 hover:text-white active:scale-[0.98]"
               title="Send another file"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -434,13 +434,13 @@ export function SendPanel() {
   return (
     <div className="space-y-5">
       {expiredNotice && (
-        <div className="rounded-2xl border border-amber-600/25 bg-amber-500/12 px-4 py-3 text-xs sm:text-sm font-medium text-amber-950">
+        <div className="rounded-2xl border border-amber-300/25 bg-amber-400/10 px-4 py-3 text-xs sm:text-sm font-medium text-amber-100">
           Your previous 10-minute transfer expired and was automatically purged from the database.
         </div>
       )}
 
       {error && (
-        <div className="rounded-2xl border border-rose-600/25 bg-rose-500/12 px-4 py-3 text-xs sm:text-sm font-medium text-rose-900">
+        <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
           {error}
         </div>
       )}
@@ -463,8 +463,8 @@ export function SendPanel() {
         onDrop={handleDrop}
         className={`group relative cursor-pointer rounded-2xl sm:rounded-3xl border-2 border-dashed p-5 sm:p-10 text-center transition-all duration-300 active:scale-[0.99] ${
           isDragging
-            ? "border-amber-500/80 bg-amber-400/15 scale-[1.01]"
-            : "border-slate-900/18 bg-white/40 hover:border-amber-500/60 hover:bg-white/60"
+            ? "border-amber-300/80 bg-amber-400/12 scale-[1.01]"
+            : "border-white/20 bg-white/[0.03] hover:border-amber-200/45 hover:bg-white/[0.06]"
         }`}
       >
         <input
@@ -475,27 +475,27 @@ export function SendPanel() {
           disabled={uploading}
         />
 
-        <div className="mx-auto mb-3 sm:mb-4 flex h-12 w-12 sm:h-16 sm:w-16 items-center justify-center rounded-2xl border border-white/80 bg-gradient-to-br from-amber-400/35 via-orange-400/25 to-violet-400/25 shadow-md shadow-amber-900/10 transition-transform duration-300 group-hover:scale-105">
-          <CloudUpload className="h-6 w-6 sm:h-7 sm:w-7 text-amber-800" />
+        <div className="mx-auto mb-3 sm:mb-4 flex h-12 w-12 sm:h-16 sm:w-16 items-center justify-center rounded-2xl border border-white/20 bg-gradient-to-br from-amber-400/25 via-orange-500/20 to-violet-500/25 shadow-lg shadow-black/30 transition-transform duration-300 group-hover:scale-105">
+          <CloudUpload className="h-6 w-6 sm:h-7 sm:w-7 text-amber-200" />
         </div>
 
-        <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-slate-900">
+        <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white">
           Tap or drop your file
         </p>
-        <p className="mt-1 sm:mt-1.5 text-xs sm:text-sm font-medium text-slate-600">
-          <span className="text-amber-800 font-semibold underline decoration-amber-600/40 underline-offset-4">Browse device</span> • Up to {formatBytes(MAX_FILE_SIZE_BYTES)}
+        <p className="mt-1 sm:mt-1.5 text-xs sm:text-sm font-medium text-white/60">
+          <span className="text-amber-200 font-semibold underline decoration-amber-200/40 underline-offset-4">Browse device</span> • Up to {formatBytes(MAX_FILE_SIZE_BYTES)}
         </p>
       </div>
 
       {selectedFile && (
         <div className="glass-subcard rounded-2xl p-4 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 border border-amber-600/20">
-              <FileIcon className="h-4.5 w-4.5 text-amber-800" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10 border border-white/15">
+              <FileIcon className="h-4.5 w-4.5 text-amber-200" />
             </div>
             <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-slate-900">{selectedFile.name}</p>
-              <p className="text-xs font-medium text-slate-600">
+              <p className="truncate text-sm font-bold text-white">{selectedFile.name}</p>
+              <p className="text-xs font-medium text-white/55">
                 {formatBytes(selectedFile.size)}
               </p>
             </div>
@@ -505,7 +505,7 @@ export function SendPanel() {
             <button
               type="button"
               onClick={() => setSelectedFile(null)}
-              className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-900/10 hover:text-slate-900"
+              className="rounded-lg p-1.5 text-white/55 transition hover:bg-white/10 hover:text-white"
               aria-label="Remove file"
             >
               <X className="h-4 w-4" />
@@ -526,7 +526,7 @@ export function SendPanel() {
         type="button"
         disabled={!selectedFile || uploading}
         onClick={handleUpload}
-        className="w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-400 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-lg shadow-orange-500/25 transition-all duration-200 hover:brightness-105 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+        className="w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="relative z-10 flex items-center justify-center gap-2">
           {uploading ? (

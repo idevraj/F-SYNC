@@ -26,39 +26,39 @@ export function TransferProgressBar({
 
   const fillGradient =
     variant === "upload"
-      ? "from-amber-400 via-orange-500 to-violet-500"
-      : "from-cyan-400 via-sky-500 to-emerald-500";
+      ? "from-amber-300 via-orange-400 to-violet-400"
+      : "from-cyan-300 via-sky-400 to-emerald-400";
 
   const accentText =
-    variant === "upload" ? "text-amber-700" : "text-cyan-700";
+    variant === "upload" ? "text-amber-200" : "text-cyan-200";
 
   return (
     <div className="glass-subcard rounded-2xl p-3.5 sm:p-4 space-y-2.5">
       <div className="flex items-center justify-between gap-2 text-xs font-bold tracking-wide">
-        <span className="text-slate-800 truncate">{label}</span>
+        <span className="text-white/85 truncate">{label}</span>
         <span className={`font-mono text-sm font-extrabold tabular-nums ${accentText}`}>
           {clampedPercent}%
         </span>
       </div>
 
       {/* Glowing Glass Progress Track */}
-      <div className="relative h-3 w-full overflow-hidden rounded-full bg-slate-900/10 p-0.5 border border-slate-900/10">
+      <div className="relative h-3 w-full overflow-hidden rounded-full bg-white/10 p-0.5 border border-white/10">
         <div
           className={`relative h-full overflow-hidden rounded-full bg-gradient-to-r ${fillGradient} transition-all duration-150 ease-out`}
           style={{ width: `${Math.max(3, clampedPercent)}%` }}
         >
           <div
             aria-hidden="true"
-            className="progress-sheen absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/65 to-transparent"
+            className="progress-sheen absolute inset-y-0 w-1/2 bg-gradient-to-r from-transparent via-white/55 to-transparent"
           />
         </div>
       </div>
 
       {/* Real-Time Speed & Remaining File Size Telemetry */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-600 font-mono tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-white/65 font-mono tabular-nums">
         <span className="inline-flex items-center gap-1.5">
           <Gauge className={`h-3.5 w-3.5 ${accentText}`} />
-          <span className="text-slate-950 font-bold">{formatSpeed(stats.speedBps)}</span>
+          <span className="text-white font-bold">{formatSpeed(stats.speedBps)}</span>
         </span>
 
         <span className="inline-flex items-center gap-1.5">
@@ -66,8 +66,8 @@ export function TransferProgressBar({
           <span>
             {formatBytes(stats.loadedBytes)} / {formatBytes(stats.totalBytes)}
           </span>
-          <span className="text-slate-400">•</span>
-          <span className="text-slate-950 font-bold">
+          <span className="text-white/35">•</span>
+          <span className="text-white font-bold">
             {formatBytes(remainingBytes)} left
           </span>
         </span>

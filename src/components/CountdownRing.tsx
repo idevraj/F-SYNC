@@ -57,9 +57,9 @@ export function CountdownRing({
         <svg width={size} height={size} className="-rotate-90">
           <defs>
             <linearGradient id="fsyncTimerGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor={isUrgent ? "#e11d48" : "#d97706"} />
-              <stop offset="55%" stopColor={isUrgent ? "#ea580c" : "#ea580c"} />
-              <stop offset="100%" stopColor={isUrgent ? "#dc2626" : "#7c3aed"} />
+              <stop offset="0%" stopColor={isUrgent ? "#fb7185" : "#fbbf24"} />
+              <stop offset="55%" stopColor={isUrgent ? "#f97316" : "#fb923c"} />
+              <stop offset="100%" stopColor={isUrgent ? "#ef4444" : "#a855f7"} />
             </linearGradient>
           </defs>
           <circle
@@ -67,7 +67,7 @@ export function CountdownRing({
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="rgba(15,23,42,0.12)"
+            stroke="rgba(255,255,255,0.12)"
             strokeWidth={strokeWidth}
           />
           <circle
@@ -86,19 +86,19 @@ export function CountdownRing({
         <span
           className={`absolute font-mono font-bold tracking-tight tabular-nums ${
             compact ? "text-xs" : "text-sm"
-          } ${isUrgent ? "text-rose-700" : "text-slate-900"}`}
+          } ${isUrgent ? "text-rose-300" : "text-white"}`}
         >
           {formatted}
         </span>
       </div>
 
       <div className="leading-tight">
-        <p className="text-[11px] font-bold tracking-[0.16em] text-slate-500 uppercase">
+        <p className="text-[11px] font-bold tracking-[0.16em] text-white/55 uppercase">
           Auto-Delete In
         </p>
         <p
           className={`font-mono text-lg font-extrabold tracking-tight tabular-nums ${
-            isUrgent ? "text-rose-700" : "text-amber-700"
+            isUrgent ? "text-rose-300" : "text-amber-200"
           }`}
         >
           {formatted}
