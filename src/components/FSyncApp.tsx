@@ -78,54 +78,56 @@ export function FSyncApp() {
 
       {/* Main Content:
           Phone (< lg): Header -> Tier Button (upper side of panel) -> GlassUI Panel
-          PC (>= lg): Left = GlassUI Panel; Right = Header + Tier Button directly below texts */}
-      <div className="relative z-10 mx-auto my-auto w-full max-w-md sm:max-w-xl lg:max-w-6xl flex flex-col lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)] lg:grid-rows-[1fr_auto] lg:items-center lg:gap-x-14 lg:gap-y-5">
-        {/* Brand Title */}
-        <header className="order-1 mb-4 sm:mb-6 lg:mb-0 lg:col-start-2 lg:row-start-1 lg:self-end flex flex-col items-center text-center lg:items-end lg:text-right">
-          <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent">
-            F-SYNC
-          </h1>
-          <p
-            key={`sub-${tier}`}
-            className="smooth-stage-enter mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase"
-          >
-            {isLarge ? "Share 10 GB+ Files • Live Stream" : "4-Digit Drop • 10m Expiry"}
-          </p>
-        </header>
+          PC (>= lg): Left = Centered Header + Tier Button; Right = Centered GlassUI Panel */}
+      <div className="relative z-10 mx-auto my-auto w-full max-w-md sm:max-w-xl lg:max-w-6xl flex flex-col lg:grid lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:items-center lg:gap-14">
+        <div className="contents lg:col-start-1 lg:flex lg:flex-col lg:items-center lg:justify-center lg:text-center lg:gap-5">
+          {/* Brand Title */}
+          <header className="order-1 mb-4 sm:mb-6 lg:mb-0 flex flex-col items-center text-center">
+            <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent">
+              F-SYNC
+            </h1>
+            <p
+              key={`sub-${tier}`}
+              className="smooth-stage-enter mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase"
+            >
+              {isLarge ? "Share 10 GB+ Files • Live Stream" : "4-Digit Drop • 10m Expiry"}
+            </p>
+          </header>
 
-        {/* One-Click Tier Toggle Button: Upper side of panel on Phone; Right side below texts on PC */}
-        <div className="order-2 mb-3.5 sm:mb-4 lg:mb-0 lg:col-start-2 lg:row-start-2 lg:self-start flex justify-center lg:justify-end">
-          <button
-            type="button"
-            onClick={() => switchToTier(isLarge ? "small" : "large")}
-            className={`group inline-flex min-h-[42px] items-center gap-2.5 rounded-full border px-4 py-2 text-xs font-extrabold tracking-wide transition-all duration-300 ease-out active:scale-[0.97] ${
-              isLarge
-                ? "border-cyan-300/45 bg-cyan-400/15 text-cyan-100 shadow-lg shadow-cyan-950/30 hover:bg-cyan-400/22"
-                : "border-white/18 bg-white/8 text-white/85 hover:bg-white/14 hover:text-white"
-            }`}
-          >
-            {isLarge ? (
-              <>
-                <HardDrive className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Large Files (10 GB+)</span>
-              </>
-            ) : (
-              <>
-                <Zap className="h-3.5 w-3.5 text-amber-300" />
-                <span>Small Files (≤50 MB)</span>
-              </>
-            )}
-            <span className="h-3.5 w-px bg-white/20" />
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-white/65 group-hover:text-white">
-              <ArrowLeftRight className="h-3 w-3 transition-transform duration-300 group-hover:rotate-180" />
-              <span>{isLarge ? "Small Files" : "Share 10 GB+"}</span>
-            </span>
-          </button>
+          {/* One-Click Tier Toggle Button: Upper side of panel on Phone; Left side below texts on PC */}
+          <div className="order-2 mb-3.5 sm:mb-4 lg:mb-0 flex justify-center">
+            <button
+              type="button"
+              onClick={() => switchToTier(isLarge ? "small" : "large")}
+              className={`group inline-flex min-h-[42px] items-center gap-2.5 rounded-full border px-4 py-2 text-xs font-extrabold tracking-wide transition-all duration-300 ease-out active:scale-[0.97] ${
+                isLarge
+                  ? "border-cyan-300/45 bg-cyan-400/15 text-cyan-100 shadow-lg shadow-cyan-950/30 hover:bg-cyan-400/22"
+                  : "border-white/18 bg-white/8 text-white/85 hover:bg-white/14 hover:text-white"
+              }`}
+            >
+              {isLarge ? (
+                <>
+                  <HardDrive className="h-3.5 w-3.5 text-cyan-300" />
+                  <span>Large Files (10 GB+)</span>
+                </>
+              ) : (
+                <>
+                  <Zap className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Small Files (≤50 MB)</span>
+                </>
+              )}
+              <span className="h-3.5 w-px bg-white/20" />
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] text-white/65 group-hover:text-white">
+                <ArrowLeftRight className="h-3 w-3 transition-transform duration-300 group-hover:rotate-180" />
+                <span>{isLarge ? "Small Files" : "Share 10 GB+"}</span>
+              </span>
+            </button>
+          </div>
         </div>
 
-        {/* Main GlassUI Panel: Centered below toggle on Phone; Left side on PC */}
+        {/* Main GlassUI Panel: Centered below toggle on Phone; Right side (centered) on PC */}
         <main
-          className={`order-3 lg:col-start-1 lg:row-start-1 lg:row-span-2 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 relative overflow-hidden transition-colors duration-300 ${
+          className={`order-3 lg:order-none lg:col-start-2 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 relative overflow-hidden transition-colors duration-300 ${
             isLarge
               ? "lg:border-l-2 lg:border-l-cyan-300/65"
               : "lg:border-l-2 lg:border-l-amber-300/55"
