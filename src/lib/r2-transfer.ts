@@ -28,6 +28,79 @@ export interface CompletedMultipartResult {
   parts: Array<{ partNumber: number; etag: string }>;
 }
 
+interface DiskFileHandleLike {
+  createWritable(): Promise<{
+    write(data: BufferSource | Blob): Promise<void>;
+    close(): Promise<void>;
+    abort?(): Promise<void>;
+  }>;
+}
+
+interface DiskDirectoryHandleLike {
+  getFileHandle(name: string, options?: { create?: boolean }): Promise<DiskFileHandleLike>;
+}
+
+type WindowWithPickers = Window & {
+  showDirectoryPicker?: (options?: { mode?: "readwrite" }) => Promise<DiskDirectoryHandleLike>;
+  showSaveFilePicker?: (options?: { suggestedName?: string }) => Promise<DiskFileHandleLike>;
+};
+
+export interface SaveTarget {
+  mode: "directory" | "single-file";
+  dirHandle?: DiskDirectoryHandleLike;
+  fileHandle?: DiskFileHandleLike;
+  label: string;
+}
+
+export function supportsDiskStreaming(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as WindowWithPickers;
+  return (
+    typeof w.showDirectoryPicker === "function" ||
+    typeof w.showSaveFilePicker === "function"
+  );
+}
+
+export async function promptDiskSaveTarget(
+  files: R2FileMeta[]
+): Promise<SaveTarget | null> {
+  if (typeof window === "undefined" || files.length === 0) return null;
+  const w = window as WindowWithPickers;
+
+  if (files.length === 1 && typeof w.showSaveFilePicker === "function") {
+    const fileHandle = await w.showSaveFilePicker({
+      suggestedName: files[0].name,
+    });
+    return {
+      mode: "single-file",
+      fileHandle,
+      label: files[0].name,
+    };
+  }
+
+  if (typeof w.showDirectoryPicker === "function") {
+    const dirHandle = await w.showDirectoryPicker({ mode: "readwrite" });
+    return {
+      mode: "directory",
+      dirHandle,
+      label: "Selected folder",
+    };
+  }
+
+  if (files.length === 1 && typeof w.showSaveFilePicker === "function") {
+    const fileHandle = await w.showSaveFilePicker({
+      suggestedName: files[0].name,
+    });
+    return {
+      mode: "single-file",
+      fileHandle,
+      label: files[0].name,
+    };
+  }
+
+  return null;
+}
+
 export function warmR2Stack(): void {
   warmSupabaseRealtime();
 }
@@ -35,6 +108,16 @@ export function warmR2Stack(): void {
 export function isMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
   return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function getConcurrency(): number {
+  return isMobileBrowser() ? 4 : 6;
+}
+
+function chooseDownloadChunkSize(size: number): number {
+  if (size <= 256 * 1024 * 1024) return 8 * 1024 * 1024;
+  if (size <= 2 * 1024 * 1024 * 1024) return 16 * 1024 * 1024;
+  return 32 * 1024 * 1024;
 }
 
 function putBlobWithProgress(
@@ -88,6 +171,35 @@ function putBlobWithProgress(
   });
 }
 
+async function putPartWithRetry(
+  url: string,
+  chunk: Blob,
+  onProgress: (loadedBytes: number) => void,
+  signal?: AbortSignal,
+  maxRetries = 2
+): Promise<{ etag: string }> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const { etag } = await putBlobWithProgress(url, chunk, null, onProgress, signal);
+      if (!etag) {
+        throw new Error("R2 multipart upload did not return an ETag header.");
+      }
+      return { etag };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      lastError = err;
+      onProgress(0);
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 350 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Part upload failed.");
+}
+
 export async function uploadFileToR2Presigned(
   target: R2UploadTarget,
   file: File,
@@ -113,32 +225,58 @@ export async function uploadFileToR2Presigned(
     Array.isArray(target.partUrls) &&
     target.partUrls.length > 0
   ) {
-    const partSize = target.partSize || 100 * 1024 * 1024;
-    const parts: Array<{ partNumber: number; etag: string }> = [];
-    let completedPartBytes = 0;
+    const partUrls = target.partUrls;
+    const partSize = target.partSize || 8 * 1024 * 1024;
+    const totalParts = partUrls.length;
+    const partLoaded = new Float64Array(totalParts);
+    const completedParts: Array<{ partNumber: number; etag: string }> = new Array(
+      totalParts
+    );
 
-    for (let idx = 0; idx < target.partUrls.length; idx++) {
-      const start = idx * partSize;
-      const end = Math.min(file.size, start + partSize);
-      const chunk = file.slice(start, end);
-      const { etag } = await putBlobWithProgress(
-        target.partUrls[idx],
-        chunk,
-        null,
-        (loaded) => onFileBytesLoaded(completedPartBytes + loaded),
-        signal
-      );
-      if (!etag) {
-        throw new Error("R2 multipart upload did not return an ETag header (check R2 CORS ExposeHeaders).");
+    const emitSum = () => {
+      let sum = 0;
+      for (let i = 0; i < totalParts; i++) sum += partLoaded[i];
+      onFileBytesLoaded(Math.min(file.size, sum));
+    };
+
+    let nextIdx = 0;
+    const workerCount = Math.min(getConcurrency(), totalParts);
+
+    const worker = async () => {
+      while (true) {
+        if (signal?.aborted) {
+          throw new DOMException("Upload cancelled.", "AbortError");
+        }
+        const idx = nextIdx++;
+        if (idx >= totalParts) return;
+
+        const start = idx * partSize;
+        const end = Math.min(file.size, start + partSize);
+        const chunk = file.slice(start, end);
+
+        const { etag } = await putPartWithRetry(
+          partUrls[idx],
+          chunk,
+          (loaded) => {
+            partLoaded[idx] = loaded;
+            emitSum();
+          },
+          signal
+        );
+
+        partLoaded[idx] = chunk.size;
+        completedParts[idx] = { partNumber: idx + 1, etag };
+        emitSum();
       }
-      parts.push({ partNumber: idx + 1, etag });
-      completedPartBytes += chunk.size;
-    }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+    onFileBytesLoaded(file.size);
 
     return {
       r2Key: target.r2Key,
       uploadId: target.uploadId,
-      parts,
+      parts: completedParts,
     };
   }
 
@@ -155,19 +293,205 @@ export function triggerDirectUrlDownload(url: string, fileName: string): void {
   a.remove();
 }
 
+async function fetchRangeChunk(
+  url: string,
+  start: number,
+  endInclusive: number,
+  onProgress: (loadedBytes: number) => void,
+  signal?: AbortSignal,
+  maxRetries = 2
+): Promise<Uint8Array<ArrayBuffer>> {
+  const expectedLen = endInclusive - start + 1;
+  let lastErr: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { Range: `bytes=${start}-${endInclusive}` },
+        signal,
+      });
+
+      if (res.status !== 206 && res.status !== 200) {
+        throw new Error(`Range chunk failed (${res.status}).`);
+      }
+
+      if (!res.body) {
+        const buf = new Uint8Array(await res.arrayBuffer());
+        onProgress(buf.byteLength);
+        return buf;
+      }
+
+      const reader = res.body.getReader();
+      const out = new Uint8Array(expectedLen);
+      let offset = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          if (offset + value.byteLength <= out.byteLength) {
+            out.set(value, offset);
+            offset += value.byteLength;
+          } else {
+            // In case a server ignored Range and returned more than expected
+            const remaining = out.byteLength - offset;
+            if (remaining > 0) {
+              out.set(value.subarray(0, remaining), offset);
+              offset += remaining;
+            }
+            await reader.cancel().catch(() => {});
+            break;
+          }
+          onProgress(offset);
+        }
+      }
+
+      if (offset < expectedLen) {
+        return out.slice(0, offset);
+      }
+      return out;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      lastErr = err;
+      onProgress(0);
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+      }
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error("Chunk download failed.");
+}
+
+async function openDiskWritable(
+  saveTarget: SaveTarget,
+  fileName: string
+): Promise<Awaited<ReturnType<DiskFileHandleLike["createWritable"]>> | null> {
+  if (saveTarget.mode === "single-file" && saveTarget.fileHandle) {
+    return saveTarget.fileHandle.createWritable();
+  }
+  if (saveTarget.mode === "directory" && saveTarget.dirHandle) {
+    const fh = await saveTarget.dirHandle.getFileHandle(fileName, { create: true });
+    return fh.createWritable();
+  }
+  return null;
+}
+
 export async function downloadFileFromR2Streamed(
   url: string,
   fileName: string,
   expectedSize: number,
   mimeType: string,
   onBytesLoaded: (loadedBytes: number) => void,
-  signal?: AbortSignal
-): Promise<"streamed" | "native"> {
-  // On mobile phones or huge >1.5 GB files, use native browser Download Manager to avoid RAM crashes
-  if (isMobileBrowser() || expectedSize > 1.5 * 1024 * 1024 * 1024) {
+  signal?: AbortSignal,
+  saveTarget?: SaveTarget | null
+): Promise<"chunked" | "streamed" | "native"> {
+  const mobile = isMobileBrowser();
+  const safeBlobMax = mobile ? 350 * 1024 * 1024 : 1.5 * 1024 * 1024 * 1024;
+
+  // On phones/browsers without Save to Disk, hand huge files to native Download Manager to avoid RAM crashes
+  if (!saveTarget && expectedSize > safeBlobMax) {
     triggerDirectUrlDownload(url, fileName);
     onBytesLoaded(expectedSize);
     return "native";
+  }
+
+  // Use parallel HTTP Range chunking for files > 16 MiB
+  if (expectedSize > 16 * 1024 * 1024) {
+    const chunkSize = chooseDownloadChunkSize(expectedSize);
+    const totalChunks = Math.ceil(expectedSize / chunkSize);
+    const chunkLoaded = new Float64Array(totalChunks);
+    const chunkBuffers: Array<Uint8Array<ArrayBuffer> | null> = new Array(
+      totalChunks
+    ).fill(null);
+
+    const writable = saveTarget ? await openDiskWritable(saveTarget, fileName) : null;
+    let nextFlushIdx = 0;
+    let flushLock: Promise<void> = Promise.resolve();
+
+    const flushReadyChunks = () => {
+      if (!writable) return Promise.resolve();
+      flushLock = flushLock.then(async () => {
+        while (nextFlushIdx < totalChunks && chunkBuffers[nextFlushIdx] !== null) {
+          const buf = chunkBuffers[nextFlushIdx]!;
+          chunkBuffers[nextFlushIdx] = null;
+          await writable.write(buf);
+          nextFlushIdx++;
+        }
+      });
+      return flushLock;
+    };
+
+    const emitSum = () => {
+      let sum = 0;
+      for (let i = 0; i < totalChunks; i++) sum += chunkLoaded[i];
+      onBytesLoaded(Math.min(expectedSize, sum));
+    };
+
+    try {
+      let nextChunkIdx = 0;
+      const workerCount = Math.min(getConcurrency(), totalChunks);
+
+      const worker = async () => {
+        while (true) {
+          if (signal?.aborted) {
+            throw new DOMException("Download cancelled.", "AbortError");
+          }
+          const idx = nextChunkIdx++;
+          if (idx >= totalChunks) return;
+
+          const start = idx * chunkSize;
+          const end = Math.min(expectedSize - 1, start + chunkSize - 1);
+          const buf = await fetchRangeChunk(
+            url,
+            start,
+            end,
+            (loaded) => {
+              chunkLoaded[idx] = loaded;
+              emitSum();
+            },
+            signal
+          );
+
+          chunkLoaded[idx] = buf.byteLength;
+          chunkBuffers[idx] = buf;
+          emitSum();
+          if (writable) {
+            await flushReadyChunks();
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+      if (writable) {
+        await flushReadyChunks();
+        await writable.close();
+      } else {
+        const parts = chunkBuffers.filter(
+          (b): b is Uint8Array<ArrayBuffer> => b !== null
+        );
+        const blob = new Blob(parts, {
+          type: mimeType || "application/octet-stream",
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        triggerDirectUrlDownload(objectUrl, fileName);
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+      }
+
+      onBytesLoaded(expectedSize);
+      return "chunked";
+    } catch (err) {
+      if (writable) {
+        await writable.abort?.().catch(() => {});
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      // Fall through cleanly to single-stream download on CORS/Range rejection
+    }
   }
 
   let receivedAnyChunk = false;
@@ -180,26 +504,43 @@ export async function downloadFileFromR2Streamed(
     const headerLen = Number(response.headers.get("content-length") || 0);
     const totalBytes = headerLen > 0 ? headerLen : expectedSize;
     const reader = response.body.getReader();
+    const writable = saveTarget ? await openDiskWritable(saveTarget, fileName) : null;
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let loadedBytes = 0;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        receivedAnyChunk = true;
-        chunks.push(new Uint8Array(value));
-        loadedBytes += value.byteLength;
-        onBytesLoaded(Math.min(loadedBytes, totalBytes || loadedBytes));
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          receivedAnyChunk = true;
+          const bytes = new Uint8Array(value);
+          if (writable) {
+            await writable.write(bytes);
+          } else {
+            chunks.push(bytes);
+          }
+          loadedBytes += value.byteLength;
+          onBytesLoaded(Math.min(loadedBytes, totalBytes || loadedBytes));
+        }
       }
-    }
 
-    onBytesLoaded(totalBytes || loadedBytes);
-    const blob = new Blob(chunks, { type: mimeType || "application/octet-stream" });
-    const objectUrl = URL.createObjectURL(blob);
-    triggerDirectUrlDownload(objectUrl, fileName);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
-    return "streamed";
+      onBytesLoaded(totalBytes || loadedBytes);
+      if (writable) {
+        await writable.close();
+      } else {
+        const blob = new Blob(chunks, { type: mimeType || "application/octet-stream" });
+        const objectUrl = URL.createObjectURL(blob);
+        triggerDirectUrlDownload(objectUrl, fileName);
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+      }
+      return "streamed";
+    } catch (innerErr) {
+      if (writable) {
+        await writable.abort?.().catch(() => {});
+      }
+      throw innerErr;
+    }
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
@@ -223,6 +564,7 @@ export type LiveBroadcastMessage =
       totalBytes: number;
       speedBps: number;
       percent: number;
+      etaSeconds?: number | null;
       fileIndex: number;
     }
   | { kind: "upload-ready" }
@@ -236,6 +578,7 @@ export interface R2LiveChannelCallbacks {
     totalBytes: number;
     speedBps: number;
     percent: number;
+    etaSeconds?: number | null;
     fileIndex: number;
   }) => void;
   onUploadReady?: () => void;
@@ -318,6 +661,7 @@ export function createR2LiveChannel(
         totalBytes: msg.totalBytes,
         speedBps: msg.speedBps,
         percent: msg.percent,
+        etaSeconds: msg.etaSeconds,
         fileIndex: msg.fileIndex,
       });
     } else if (msg.kind === "upload-ready" && role === "receiver") {
@@ -353,6 +697,7 @@ export function createR2LiveChannel(
       totalBytes: number;
       speedBps: number;
       percent: number;
+      etaSeconds?: number | null;
       fileIndex: number;
     }) {
       send({ kind: "upload-progress", ...stats });

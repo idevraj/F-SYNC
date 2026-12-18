@@ -1,13 +1,14 @@
 "use client";
 
-import { Gauge, HardDrive } from "lucide-react";
-import { formatBytes, formatSpeed } from "@/lib/constants";
+import { Clock, Gauge, HardDrive } from "lucide-react";
+import { formatBytes, formatEta, formatSpeed } from "@/lib/constants";
 
 export interface TransferStats {
   percent: number;
   loadedBytes: number;
   totalBytes: number;
   speedBps: number;
+  etaSeconds?: number | null;
 }
 
 interface TransferProgressBarProps {
@@ -23,6 +24,15 @@ export function TransferProgressBar({
 }: TransferProgressBarProps) {
   const remainingBytes = Math.max(0, stats.totalBytes - stats.loadedBytes);
   const clampedPercent = Math.min(100, Math.max(0, stats.percent));
+  const etaText =
+    clampedPercent < 100
+      ? formatEta(
+          stats.etaSeconds ??
+            (stats.speedBps > 1024 && remainingBytes > 0
+              ? remainingBytes / stats.speedBps
+              : null)
+        )
+      : "";
 
   const fillGradient =
     variant === "upload"
@@ -54,11 +64,22 @@ export function TransferProgressBar({
         </div>
       </div>
 
-      {/* Real-Time Speed & Remaining File Size Telemetry */}
+      {/* Real-Time Speed, Time Remaining & File Size Telemetry */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-white/65 font-mono tabular-nums">
-        <span className="inline-flex items-center gap-1.5">
-          <Gauge className={`h-3.5 w-3.5 ${accentText}`} />
-          <span className="text-white font-bold">{formatSpeed(stats.speedBps)}</span>
+        <span className="inline-flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5">
+            <Gauge className={`h-3.5 w-3.5 ${accentText}`} />
+            <span className="text-white font-bold">{formatSpeed(stats.speedBps)}</span>
+          </span>
+          {etaText && (
+            <>
+              <span className="text-white/35">•</span>
+              <span className="inline-flex items-center gap-1 text-white/85">
+                <Clock className={`h-3 w-3 ${accentText}`} />
+                <span className="font-bold">~{etaText} left</span>
+              </span>
+            </>
+          )}
         </span>
 
         <span className="inline-flex items-center gap-1.5">

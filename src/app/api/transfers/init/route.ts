@@ -6,8 +6,7 @@ import { EXPIRY_MS, MAX_FILE_SIZE_BYTES, STORAGE_BUCKET, formatBytes } from "@/l
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   MAX_R2_TRANSFER_BYTES,
-  R2_MULTIPART_CHUNK_BYTES,
-  R2_SINGLE_PUT_MAX_BYTES,
+  chooseR2PartSize,
   createR2PresignedPutUrl,
   initR2MultipartUpload,
 } from "@/lib/r2-client";
@@ -197,7 +196,8 @@ export async function POST(request: Request) {
         ),
         Promise.all(
           r2Entries.map(async (entry, index) => {
-            if (entry.fileSize <= R2_SINGLE_PUT_MAX_BYTES) {
+            const partSize = chooseR2PartSize(entry.fileSize);
+            if (!partSize) {
               const uploadUrl = await createR2PresignedPutUrl(
                 entry.r2Key,
                 entry.mimeType
@@ -212,7 +212,7 @@ export async function POST(request: Request) {
                 uploadUrl,
               };
             }
-            const partCount = Math.ceil(entry.fileSize / R2_MULTIPART_CHUNK_BYTES);
+            const partCount = Math.ceil(entry.fileSize / partSize);
             const { uploadId, partUrls } = await initR2MultipartUpload(
               entry.r2Key,
               entry.mimeType,
@@ -226,7 +226,7 @@ export async function POST(request: Request) {
               r2Key: entry.r2Key,
               multipart: true,
               uploadId,
-              partSize: R2_MULTIPART_CHUNK_BYTES,
+              partSize,
               partUrls,
             };
           })

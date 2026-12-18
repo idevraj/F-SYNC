@@ -16,3 +16,15 @@ export function formatSpeed(bytesPerSecond: number): string {
   if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "0 B/s";
   return `${formatBytes(bytesPerSecond)}/s`;
 }
+
+export function formatEta(seconds: number | null | undefined): string {
+  if (!Number.isFinite(seconds) || seconds == null || seconds <= 0) return "";
+  const total = Math.max(1, Math.ceil(seconds));
+  if (total < 60) return `${total}s`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardPaste,
   File as FileIcon,
+  FolderOutput,
   KeyRound,
   Loader2,
   RotateCcw,
@@ -15,8 +16,11 @@ import {
 import { formatBytes } from "@/lib/constants";
 import {
   type R2FileMeta,
+  type SaveTarget,
   createR2LiveChannel,
   downloadFileFromR2Streamed,
+  promptDiskSaveTarget,
+  supportsDiskStreaming,
   warmR2Stack,
 } from "@/lib/r2-transfer";
 import { createSpeedTracker } from "@/lib/transfer-progress";
@@ -56,6 +60,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
   const [totalSize, setTotalSize] = useState(0);
   const [fileStatuses, setFileStatuses] = useState<FileReceiveStatus[]>([]);
   const [currentFileIdx, setCurrentFileIdx] = useState(0);
+  const [saveTarget, setSaveTarget] = useState<SaveTarget | null>(null);
 
   const [downloading, setDownloading] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
@@ -146,6 +151,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
             loadedBytes: stats.loadedBytes,
             totalBytes: stats.totalBytes,
             speedBps: stats.speedBps,
+            etaSeconds: stats.etaSeconds,
           });
           setCurrentFileIdx(stats.fileIndex);
         },
@@ -294,7 +300,8 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
             lastUiEmit = now;
             setTransferStats(tracker.sample(batchLoaded, isFinal));
           },
-          controller.signal
+          controller.signal,
+          saveTarget
         );
 
         completedBytes += item.size;
@@ -435,6 +442,18 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     }
   };
 
+  const handleChooseDiskDestination = async () => {
+    if (manifestFiles.length === 0) return;
+    try {
+      const target = await promptDiskSaveTarget(manifestFiles);
+      if (target) {
+        setSaveTarget(target);
+      }
+    } catch {
+      // User cancelled picker — stays on browser download fallback
+    }
+  };
+
   const resetReceive = () => {
     downloadAbortRef.current?.abort();
     liveChannelRef.current?.destroy();
@@ -444,6 +463,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     setManifestFiles([]);
     setTotalSize(0);
     setFileStatuses([]);
+    setSaveTarget(null);
     setExpiresAt(null);
     setUploadReady(false);
     setSenderOnline(false);
@@ -554,6 +574,26 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
                 );
               })}
             </div>
+
+            {uploadReady && !downloading && !downloadDone && supportsDiskStreaming() && (
+              <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-3">
+                <span className="text-[11px] font-medium text-white/65 truncate">
+                  {saveTarget
+                    ? `Streaming to: ${saveTarget.label}`
+                    : totalSize > 1.5 * 1024 * 1024 * 1024
+                      ? "Recommended for 1.5 GB+ files:"
+                      : "Optional direct disk save:"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleChooseDiskDestination()}
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-cyan-300/35 bg-cyan-400/15 px-3 py-1.5 text-[11px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
+                >
+                  <FolderOutput className="h-3.5 w-3.5" />
+                  <span>{saveTarget ? "Change Folder" : "Save to Disk"}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 

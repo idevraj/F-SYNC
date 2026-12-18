@@ -42,11 +42,18 @@ export function createSpeedTracker(totalBytes: number) {
         ? 100
         : Math.min(99, Math.round((highestLoaded / effectiveTotal) * 100));
 
+      const remaining = Math.max(0, effectiveTotal - highestLoaded);
+      const etaSeconds =
+        !isDone && smoothedSpeed > 1024 && remaining > 0
+          ? Math.max(1, Math.ceil(remaining / smoothedSpeed))
+          : null;
+
       return {
         percent: pct,
         loadedBytes: highestLoaded,
         totalBytes: effectiveTotal,
         speedBps: smoothedSpeed,
+        etaSeconds,
       };
     },
     getElapsedMs(): number {
