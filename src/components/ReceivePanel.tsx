@@ -511,7 +511,7 @@ export function ReceivePanel() {
           <button
             type="button"
             onClick={() => retryFromCodeError()}
-            className="invalid-code-pop absolute inset-0 mx-auto my-auto flex flex-col items-center justify-center gap-1 rounded-2xl border border-rose-400/55 bg-rose-950/75 px-5 py-3 text-center backdrop-blur-xl shadow-2xl shadow-rose-950/50 transition hover:bg-rose-950/85 active:scale-[0.98]"
+            className="invalid-code-pop absolute inset-0 mx-auto my-auto flex flex-col items-center justify-center gap-1 rounded-2xl border border-rose-400/55 bg-rose-950/90 px-5 py-3 text-center shadow-2xl shadow-rose-950/50 transition-colors hover:bg-rose-950 active:scale-[0.98]"
           >
             <span className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-extrabold tracking-wide text-rose-100">
               <AlertCircle className="h-4.5 w-4.5 text-rose-300 shrink-0" />

@@ -105,7 +105,7 @@ export function SlotDigitBubble({
                 key={`spin-${index}-${i}`}
                 className="h-full w-full shrink-0 flex items-center justify-center"
               >
-                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight text-amber-100/80 blur-[0.5px]">
+                <span className="font-mono text-3xl sm:text-5xl font-extrabold tracking-tight text-amber-100/80">
                   {digit}
                 </span>
               </div>

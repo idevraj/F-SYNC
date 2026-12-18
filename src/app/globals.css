@@ -13,7 +13,7 @@
 html,
 body {
   min-height: 100dvh;
-  background-color: #08090f;
+  background-color: #07080d;
   color: #f8fafc;
   font-family: var(--font-sans);
   overflow-x: hidden;
@@ -37,42 +37,31 @@ input,
   touch-action: manipulation;
 }
 
-/* Tactile fine sand / mineral grain texture over the gradient canvas */
+/* Lightweight static mineral sand grain (low-octave SVG + CSS micro-speckle, zero blend-mode overhead) */
 .sand-texture {
   background-image:
-    url("data:image/svg+xml,%3Csvg viewBox='0 0 260 260' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='sandNoise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='1 0 0 0 0.08  0 1 0 0 0.05  0 0 1 0 0.02  0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23sandNoise)' opacity='0.52'/%3E%3C/svg%3E"),
-    radial-gradient(rgba(255, 226, 185, 0.07) 0.75px, transparent 0.75px);
-  background-size: 240px 240px, 14px 14px;
-  mix-blend-mode: overlay;
-}
-
-/* Secondary ultra-fine warm mineral speckle layer for palpable sand feel */
-.sand-speckle {
-  background-image:
-    radial-gradient(rgba(255, 255, 255, 0.06) 0.6px, transparent 0.6px),
-    radial-gradient(rgba(255, 198, 140, 0.05) 0.7px, transparent 0.7px);
-  background-size: 18px 18px, 27px 27px;
-  background-position: 0 0, 9px 13px;
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 128 128' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='s'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23s)' opacity='0.09'/%3E%3C/svg%3E"),
+    radial-gradient(rgba(255, 224, 180, 0.055) 0.7px, transparent 0.7px);
+  background-size: 128px 128px, 16px 16px;
 }
 
 @layer components {
-  /* Frosted GlassUI surface (GPU-promoted for silky mobile smoothness) */
+  /* Single-pass frosted GlassUI panel (no nested backdrop-filter inside children for 60fps+) */
   .glass-panel {
     background: linear-gradient(
       145deg,
-      rgba(255, 255, 255, 0.1) 0%,
-      rgba(255, 255, 255, 0.045) 55%,
-      rgba(255, 255, 255, 0.07) 100%
+      rgba(255, 255, 255, 0.095) 0%,
+      rgba(255, 255, 255, 0.04) 55%,
+      rgba(255, 255, 255, 0.065) 100%
     );
-    backdrop-filter: blur(22px) saturate(155%);
-    -webkit-backdrop-filter: blur(22px) saturate(155%);
+    backdrop-filter: blur(14px) saturate(135%);
+    -webkit-backdrop-filter: blur(14px) saturate(135%);
     border: 1px solid rgba(255, 255, 255, 0.16);
     box-shadow:
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.26),
       inset 0 -1px 0 0 rgba(255, 255, 255, 0.05),
-      0 30px 90px -24px rgba(0, 0, 0, 0.75);
-    transform: translateZ(0);
-    will-change: transform;
+      0 24px 64px -20px rgba(0, 0, 0, 0.68);
+    contain: layout style;
   }
 
   .glass-subcard {
@@ -81,143 +70,21 @@ input,
       rgba(255, 255, 255, 0.08) 0%,
       rgba(255, 255, 255, 0.03) 100%
     );
-    backdrop-filter: blur(18px) saturate(140%);
-    -webkit-backdrop-filter: blur(18px) saturate(140%);
     border: 1px solid rgba(255, 255, 255, 0.13);
-    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
   }
 
   .glass-digit {
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.15) 0%,
-      rgba(255, 255, 255, 0.05) 100%
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.045) 100%
     );
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
     border: 1px solid rgba(255, 255, 255, 0.22);
     box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.35),
-      0 12px 30px -10px rgba(0, 0, 0, 0.55);
+      inset 0 1px 0 rgba(255, 255, 255, 0.32),
+      0 10px 24px -10px rgba(0, 0, 0, 0.5);
   }
-}
-
-@keyframes auroraFloat {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  33% {
-    transform: translate3d(28px, -22px, 0) scale(1.06);
-  }
-  66% {
-    transform: translate3d(-22px, 18px, 0) scale(0.96);
-  }
-}
-
-.animate-aurora-slow {
-  animation: auroraFloat 18s ease-in-out infinite;
-  will-change: transform;
-  transform: translateZ(0);
-}
-
-.animate-aurora-reverse {
-  animation: auroraFloat 22s ease-in-out infinite reverse;
-  will-change: transform;
-  transform: translateZ(0);
-}
-
-@keyframes tabPanelEnter {
-  0% {
-    opacity: 0;
-    transform: translate3d(0, 8px, 0) scale(0.99);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-}
-
-.tab-panel-enter {
-  animation: tabPanelEnter 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
-}
-
-@keyframes pinErrorShake {
-  0%,
-  100% {
-    transform: translate3d(0, 0, 0);
-  }
-  20% {
-    transform: translate3d(-7px, 0, 0);
-  }
-  40% {
-    transform: translate3d(7px, 0, 0);
-  }
-  60% {
-    transform: translate3d(-5px, 0, 0);
-  }
-  80% {
-    transform: translate3d(4px, 0, 0);
-  }
-}
-
-.pin-error-shake {
-  animation: pinErrorShake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-}
-
-@keyframes splitLeftOut {
-  0% {
-    opacity: 0.9;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    opacity: 0.12;
-    transform: translate3d(-24px, 0, 0) scale(0.84) rotateY(-18deg);
-  }
-}
-
-@keyframes splitRightOut {
-  0% {
-    opacity: 0.9;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    opacity: 0.12;
-    transform: translate3d(24px, 0, 0) scale(0.84) rotateY(18deg);
-  }
-}
-
-@keyframes invalidCodePop {
-  0% {
-    opacity: 0;
-    transform: scale(0.82);
-    filter: blur(4px);
-  }
-  55% {
-    opacity: 1;
-    transform: scale(1.04);
-    filter: blur(0);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    filter: blur(0);
-  }
-}
-
-.pin-split-left {
-  animation: splitLeftOut 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.pin-split-right {
-  animation: splitRightOut 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-.invalid-code-pop {
-  animation:
-    invalidCodePop 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
-    pinErrorShake 380ms 120ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
 @keyframes reelSpinUp {
@@ -258,22 +125,13 @@ input,
 
 @keyframes digitLockPop {
   0% {
-    transform: scale(1);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.35),
-      0 0 0 0 rgba(251, 191, 36, 0.55);
+    transform: scale3d(1, 1, 1);
   }
   45% {
-    transform: scale(1.06);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.55),
-      0 0 26px 2px rgba(251, 191, 36, 0.42);
+    transform: scale3d(1.05, 1.05, 1);
   }
   100% {
-    transform: scale(1);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.35),
-      0 12px 30px -10px rgba(0, 0, 0, 0.55);
+    transform: scale3d(1, 1, 1);
   }
 }
 
@@ -295,70 +153,149 @@ input,
 }
 
 .digit-locked-pop {
-  animation: digitLockPop 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: digitLockPop 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes vaultUnlockPop {
   0% {
     opacity: 0;
-    transform: scale(0.88) translateY(14px);
-    filter: blur(8px);
+    transform: translate3d(0, 10px, 0) scale3d(0.92, 0.92, 1);
   }
-  58% {
+  60% {
     opacity: 1;
-    transform: scale(1.03) translateY(-2px);
-    filter: blur(0);
+    transform: translate3d(0, -2px, 0) scale3d(1.02, 1.02, 1);
   }
   100% {
     opacity: 1;
-    transform: scale(1) translateY(0);
-    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
   }
 }
 
 @keyframes unlockRingBurst {
   0% {
-    opacity: 0.9;
-    transform: scale(0.86);
+    opacity: 0.85;
+    transform: scale3d(0.9, 0.9, 1);
   }
   100% {
     opacity: 0;
-    transform: scale(1.14);
+    transform: scale3d(1.08, 1.08, 1);
   }
 }
 
 @keyframes unlockSweep {
   0% {
-    transform: translateX(-140%) skewX(-20deg);
+    transform: translate3d(-140%, 0, 0) skewX(-20deg);
   }
   100% {
-    transform: translateX(240%) skewX(-20deg);
+    transform: translate3d(260%, 0, 0) skewX(-20deg);
   }
 }
 
 @keyframes progressSheen {
   0% {
-    transform: translateX(-100%);
+    transform: translate3d(-100%, 0, 0);
   }
   100% {
-    transform: translateX(200%);
+    transform: translate3d(200%, 0, 0);
   }
 }
 
 .vault-unlock-pop {
-  animation: vaultUnlockPop 620ms cubic-bezier(0.18, 1.18, 0.32, 1) forwards;
+  animation: vaultUnlockPop 420ms cubic-bezier(0.18, 1.15, 0.32, 1) forwards;
 }
 
 .unlock-ring-burst {
-  animation: unlockRingBurst 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: unlockRingBurst 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .unlock-sweep {
-  animation: unlockSweep 950ms 140ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: unlockSweep 720ms 100ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .progress-sheen {
   animation: progressSheen 1.4s ease-in-out infinite;
+}
+
+@keyframes tabPanelEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.tab-panel-enter {
+  animation: tabPanelEnter 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes pinErrorShake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(-6px, 0, 0);
+  }
+  50% {
+    transform: translate3d(6px, 0, 0);
+  }
+  75% {
+    transform: translate3d(-4px, 0, 0);
+  }
+}
+
+@keyframes splitLeftOut {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  100% {
+    opacity: 0.14;
+    transform: translate3d(-22px, 0, 0) scale3d(0.86, 0.86, 1);
+  }
+}
+
+@keyframes splitRightOut {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 0, 0) scale3d(1, 1, 1);
+  }
+  100% {
+    opacity: 0.14;
+    transform: translate3d(22px, 0, 0) scale3d(0.86, 0.86, 1);
+  }
+}
+
+@keyframes invalidCodePop {
+  0% {
+    opacity: 0;
+    transform: scale3d(0.88, 0.88, 1);
+  }
+  60% {
+    opacity: 1;
+    transform: scale3d(1.03, 1.03, 1);
+  }
+  100% {
+    opacity: 1;
+    transform: scale3d(1, 1, 1);
+  }
+}
+
+.pin-split-left {
+  animation: splitLeftOut 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pin-split-right {
+  animation: splitRightOut 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.invalid-code-pop {
+  animation:
+    invalidCodePop 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    pinErrorShake 300ms 80ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
 ::selection {
