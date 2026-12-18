@@ -45,7 +45,20 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  const paths = expired.map((row) => row.storage_path).filter(Boolean);
+  const paths = expired
+    .flatMap((row) => {
+      const sp = row.storage_path || "";
+      if (!sp.startsWith("manifest:")) return sp ? [sp] : [];
+      try {
+        const parsed = JSON.parse(sp.slice("manifest:".length));
+        return Array.isArray(parsed)
+          ? parsed.map((item) => String(item?.storagePath || "")).filter(Boolean)
+          : [];
+      } catch {
+        return [];
+      }
+    })
+    .filter(Boolean);
   if (paths.length > 0) {
     await supabase.storage.from(BUCKET).remove(paths);
   }

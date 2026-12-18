@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { STORAGE_BUCKET } from "./constants";
+import { extractStoragePaths } from "./transfer-manifest";
 
 interface ExpiredRow {
   id: string;
@@ -28,33 +29,33 @@ export async function cleanupExpiredTransfers(
   }
 
   const rows = expired as ExpiredRow[];
-  const paths = rows.map((row) => row.storage_path).filter(Boolean);
+  const allPaths = rows.flatMap((row) => extractStoragePaths(row.storage_path));
 
   let removableIds: string[] = [];
 
-  if (paths.length === 0) {
+  if (allPaths.length === 0) {
     removableIds = rows.map((r) => r.id);
   } else {
     const { error: batchRemoveError } = await supabase.storage
       .from(STORAGE_BUCKET)
-      .remove(paths);
+      .remove(allPaths);
 
     if (!batchRemoveError) {
       removableIds = rows.map((r) => r.id);
     } else {
-      // Fall back to per-row removal so one transient failure never blocks other cleanups
       for (const row of rows) {
-        if (!row.storage_path) {
+        const rowPaths = extractStoragePaths(row.storage_path);
+        if (rowPaths.length === 0) {
           removableIds.push(row.id);
           continue;
         }
         const { error: singleError } = await supabase.storage
           .from(STORAGE_BUCKET)
-          .remove([row.storage_path]);
+          .remove(rowPaths);
         if (!singleError) {
           removableIds.push(row.id);
         } else {
-          console.error("[F-SYNC Cleanup] Storage remove failed:", row.storage_path, singleError);
+          console.error("[F-SYNC Cleanup] Storage remove failed:", rowPaths, singleError);
         }
       }
     }
@@ -101,7 +102,9 @@ export async function sweepOrphanedStorageObjects(
     return 0;
   }
 
-  const activePaths = new Set((activeRows ?? []).map((r) => r.storage_path));
+  const activePaths = new Set(
+    (activeRows ?? []).flatMap((r) => extractStoragePaths(r.storage_path))
+  );
   const cutoffMs = Date.now() - maxAgeMinutes * 60 * 1000;
   const orphanPaths: string[] = [];
 
@@ -139,15 +142,16 @@ export async function sweepOrphanedStorageObjects(
 export async function deleteTransferRecord(
   supabase: SupabaseClient,
   id: string,
-  storagePath: string
+  storagePathField: string
 ): Promise<boolean> {
-  if (storagePath) {
+  const paths = extractStoragePaths(storagePathField);
+  if (paths.length > 0) {
     const { error: storageError } = await supabase.storage
       .from(STORAGE_BUCKET)
-      .remove([storagePath]);
+      .remove(paths);
 
     if (storageError) {
-      console.error("[F-SYNC Delete] Storage remove failed:", storagePath, storageError);
+      console.error("[F-SYNC Delete] Storage remove failed:", paths, storageError);
       return false;
     }
   }
