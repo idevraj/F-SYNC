@@ -8,7 +8,7 @@ import {
   File as FileIcon,
   Loader2,
   RotateCcw,
-  ShieldCheck,
+  Send,
   Trash2,
   X,
 } from "lucide-react";
@@ -480,10 +480,10 @@ export function SendPanel() {
         </div>
 
         <p className="font-display text-base sm:text-xl font-extrabold tracking-tight text-white">
-          Tap or drop your file
+          Drop file here
         </p>
-        <p className="mt-1 sm:mt-1.5 text-xs sm:text-sm font-medium text-white/60">
-          <span className="text-amber-200 font-semibold underline decoration-amber-200/40 underline-offset-4">Browse device</span> • Up to {formatBytes(MAX_FILE_SIZE_BYTES)}
+        <p className="mt-1 text-xs sm:text-sm font-medium text-white/50">
+          Max {formatBytes(MAX_FILE_SIZE_BYTES)}
         </p>
       </div>
 
@@ -532,12 +532,12 @@ export function SendPanel() {
           {uploading ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin" />
-              <span>Encrypting & Generating Code...</span>
+              <span>Sending...</span>
             </>
           ) : (
             <>
-              <ShieldCheck className="h-5 w-5" />
-              <span>Generate 4-Digit Code</span>
+              <Send className="h-5 w-5" />
+              <span>Send</span>
             </>
           )}
         </span>

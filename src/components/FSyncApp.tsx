@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowDownToLine, Send, Sparkles, Timer, Trash2 } from "lucide-react";
+import { ArrowDownToLine, Send } from "lucide-react";
 import { ReceivePanel } from "./ReceivePanel";
 import { SendPanel } from "./SendPanel";
 
@@ -38,7 +38,7 @@ export function FSyncApp() {
         {/* Warm mineral sand texture + fine speckle grain */}
         <div className="sand-texture absolute inset-0 opacity-95" />
         <div className="sand-speckle absolute inset-0 opacity-85" />
-        {/* Subtle vignette to anchor glass card */}
+        {/* Subtle vignette */}
         <div
           className="absolute inset-0"
           style={{
@@ -48,44 +48,20 @@ export function FSyncApp() {
         />
       </div>
 
-      {/* Main Content: Normal centered stack on Phone/Tablet; Left-Panel / Right-Text Terminal layout on PC */}
-      <div className="relative z-10 mx-auto w-full max-w-md sm:max-w-xl lg:max-w-5xl xl:max-w-6xl flex flex-col lg:grid lg:grid-cols-[minmax(0,1.06fr)_minmax(0,0.94fr)] lg:grid-rows-[1fr_auto] lg:items-center lg:gap-x-14 lg:gap-y-6">
-        {/* Written Header: Top-centered on Phone; Right-aligned on PC */}
-        <header className="order-1 mb-4 sm:mb-8 lg:mb-0 lg:col-start-2 lg:row-start-1 lg:self-end flex flex-col items-center text-center lg:items-end lg:text-right">
-          <div className="inline-flex items-center gap-1.5 sm:gap-2 rounded-full border border-white/18 bg-white/8 px-3 py-1 sm:px-3.5 sm:py-1.5 backdrop-blur-md mb-2.5 sm:mb-4">
-            <Sparkles className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-amber-300" />
-            <span className="text-[10px] sm:text-[11px] lg:font-mono font-bold tracking-[0.18em] sm:tracking-[0.2em] text-amber-100/90 uppercase">
-              Zero-Account Ephemeral Drop
-            </span>
-          </div>
-
+      {/* Main Content: Centered on Phone; Left-Panel / Right-Title on PC */}
+      <div className="relative z-10 mx-auto w-full max-w-md sm:max-w-xl lg:max-w-5xl flex flex-col lg:grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:items-center lg:gap-14">
+        {/* Minimal Brand Title: Top-centered on Phone; Right-aligned on PC */}
+        <header className="order-1 mb-5 sm:mb-8 lg:mb-0 lg:order-2 flex flex-col items-center text-center lg:items-end lg:text-right">
           <h1 className="font-display text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent drop-shadow-[0_8px_30px_rgba(251,146,60,0.25)]">
             F-SYNC
           </h1>
-
-          <p className="mt-1.5 sm:mt-2.5 lg:mt-4 text-[13px] sm:text-base lg:text-lg font-medium text-white/65 max-w-[19rem] sm:max-w-md lg:max-w-md leading-snug sm:leading-relaxed">
-            Beam any file across devices with a{" "}
-            <span className="font-bold text-white">4-digit code</span>. Auto-wiped
-            after <span className="font-bold text-amber-200">10 minutes</span>.
+          <p className="mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase">
+            4-Digit Drop • 10m Expiry
           </p>
-
-          {/* PC-only clean terminal specs */}
-          <div className="hidden lg:flex flex-col items-end gap-1.5 mt-6 font-mono text-xs text-white/55 border-r-2 border-amber-300/50 pr-4">
-            <span>
-              <span className="text-amber-300/90">&gt;</span> AUTH: NONE (4-DIGIT PIN ONLY)
-            </span>
-            <span>
-              <span className="text-cyan-300/90">&gt;</span> TTL: 10:00 AUTO-PURGE STORAGE + DB
-            </span>
-            <span>
-              <span className="text-emerald-300/90">&gt;</span> LIMIT: 50 MB DIRECT SIGNED STREAM
-            </span>
-          </div>
         </header>
 
-        {/* Main GlassUI Panel: Centered full-width on Phone; Left side on PC */}
-        <main className="order-2 lg:col-start-1 lg:row-start-1 lg:row-span-2 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 lg:border-l-2 lg:border-l-amber-300/55 relative overflow-hidden transition-all duration-300 ease-out">
-          {/* Subtle inner sand sheen on glass */}
+        {/* Main GlassUI Panel: Centered on Phone; Left side on PC */}
+        <main className="order-2 lg:order-1 w-full glass-panel rounded-[1.6rem] sm:rounded-[2rem] p-4 sm:p-8 lg:border-l-2 lg:border-l-amber-300/55 relative overflow-hidden transition-all duration-300 ease-out">
           <div
             aria-hidden="true"
             className="sand-texture pointer-events-none absolute inset-0 opacity-25"
@@ -104,7 +80,7 @@ export function FSyncApp() {
                 }`}
               >
                 <Send className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                <span>SEND FILE</span>
+                <span>SEND</span>
               </button>
 
               <button
@@ -117,7 +93,7 @@ export function FSyncApp() {
                 }`}
               >
                 <ArrowDownToLine className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
-                <span>RECEIVE FILE</span>
+                <span>RECEIVE</span>
               </button>
             </div>
 
@@ -126,18 +102,6 @@ export function FSyncApp() {
             </div>
           </div>
         </main>
-
-        {/* Bottom Trust Pills: Centered on Phone; Right-aligned on PC */}
-        <footer className="order-3 mt-4 sm:mt-7 lg:mt-0 lg:col-start-2 lg:row-start-2 lg:self-start flex flex-wrap items-center justify-center lg:justify-end gap-2 sm:gap-2.5 text-[10px] sm:text-[11px] font-bold tracking-wider text-white/60 uppercase">
-          <span className="glass-subcard inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 lg:font-mono">
-            <Timer className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-amber-300" />
-            10-Min Self-Destruct
-          </span>
-          <span className="glass-subcard inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 lg:font-mono">
-            <Trash2 className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-rose-300" />
-            Auto-Purged DB &amp; Storage
-          </span>
-        </footer>
       </div>
     </div>
   );
