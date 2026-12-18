@@ -1,0 +1,256 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: var(--font-syne), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  min-height: 100dvh;
+  background-color: #08090f;
+  color: #f8fafc;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+input,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* Tactile fine sand / mineral grain texture over the gradient canvas */
+.sand-texture {
+  background-image:
+    url("data:image/svg+xml,%3Csvg viewBox='0 0 260 260' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='sandNoise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='1 0 0 0 0.08  0 1 0 0 0.05  0 0 1 0 0.02  0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23sandNoise)' opacity='0.52'/%3E%3C/svg%3E"),
+    radial-gradient(rgba(255, 226, 185, 0.07) 0.75px, transparent 0.75px);
+  background-size: 240px 240px, 14px 14px;
+  mix-blend-mode: overlay;
+}
+
+/* Secondary ultra-fine warm mineral speckle layer for palpable sand feel */
+.sand-speckle {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.06) 0.6px, transparent 0.6px),
+    radial-gradient(rgba(255, 198, 140, 0.05) 0.7px, transparent 0.7px);
+  background-size: 18px 18px, 27px 27px;
+  background-position: 0 0, 9px 13px;
+}
+
+/* Frosted GlassUI surface */
+.glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.1) 0%,
+    rgba(255, 255, 255, 0.045) 55%,
+    rgba(255, 255, 255, 0.07) 100%
+  );
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 0 rgba(255, 255, 255, 0.05),
+    0 30px 90px -24px rgba(0, 0, 0, 0.75);
+}
+
+.glass-subcard {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.03) 100%
+  );
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.18);
+}
+
+.glass-digit {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.15) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 12px 30px -10px rgba(0, 0, 0, 0.55);
+}
+
+@keyframes auroraFloat {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(28px, -22px, 0) scale(1.06);
+  }
+  66% {
+    transform: translate3d(-22px, 18px, 0) scale(0.96);
+  }
+}
+
+.animate-aurora-slow {
+  animation: auroraFloat 18s ease-in-out infinite;
+}
+
+.animate-aurora-reverse {
+  animation: auroraFloat 22s ease-in-out infinite reverse;
+}
+
+@keyframes reelSpinUp {
+  0% {
+    transform: translate3d(0, 0%, 0);
+  }
+  100% {
+    transform: translate3d(0, -1000%, 0);
+  }
+}
+
+@keyframes reelSpinDown {
+  0% {
+    transform: translate3d(0, -1000%, 0);
+  }
+  100% {
+    transform: translate3d(0, 0%, 0);
+  }
+}
+
+@keyframes reelLandUp {
+  0% {
+    transform: translate3d(0, 0%, 0);
+  }
+  100% {
+    transform: translate3d(0, -2100%, 0);
+  }
+}
+
+@keyframes reelLandDown {
+  0% {
+    transform: translate3d(0, -2100%, 0);
+  }
+  100% {
+    transform: translate3d(0, 0%, 0);
+  }
+}
+
+@keyframes digitLockPop {
+  0% {
+    transform: scale(1);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 0 0 0 rgba(251, 191, 36, 0.55);
+  }
+  45% {
+    transform: scale(1.06);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 0 26px 2px rgba(251, 191, 36, 0.42);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 12px 30px -10px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.reel-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 18%,
+    #000 82%,
+    transparent 100%
+  );
+}
+
+.digit-locked-pop {
+  animation: digitLockPop 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes vaultUnlockPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(14px);
+    filter: blur(8px);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes unlockRingBurst {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.14);
+  }
+}
+
+@keyframes unlockSweep {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  100% {
+    transform: translateX(240%) skewX(-20deg);
+  }
+}
+
+@keyframes progressSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(200%);
+  }
+}
+
+.vault-unlock-pop {
+  animation: vaultUnlockPop 620ms cubic-bezier(0.18, 1.18, 0.32, 1) forwards;
+}
+
+.unlock-ring-burst {
+  animation: unlockRingBurst 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.unlock-sweep {
+  animation: unlockSweep 950ms 140ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.progress-sheen {
+  animation: progressSheen 1.4s ease-in-out infinite;
+}
+
+::selection {
+  background: rgba(251, 146, 60, 0.35);
+  color: #ffffff;
+}
