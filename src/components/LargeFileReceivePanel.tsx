@@ -23,6 +23,7 @@ import {
   createP2PReceiverSession,
   promptDiskSaveTarget,
   supportsDiskStreaming,
+  warmP2PStack,
 } from "@/lib/webrtc-p2p";
 import { ElapsedTimer } from "./ElapsedTimer";
 import { HeartbeatStatusBar } from "./HeartbeatStatusBar";
@@ -63,10 +64,15 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
   const [transferStoppedAt, setTransferStoppedAt] = useState<number | null>(null);
 
   const warmConnection = useCallback(() => {
+    warmP2PStack();
     if (warmedRef.current) return;
     warmedRef.current = true;
     void fetch("/api/warmup").catch(() => {});
   }, []);
+
+  useEffect(() => {
+    warmConnection();
+  }, [warmConnection]);
 
   useEffect(() => {
     const onBeforeUnload = () => {
@@ -79,68 +85,101 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     };
   }, []);
 
-  const connectDirect = useCallback((code: string) => {
-    p2pSessionRef.current?.destroy();
-    setActiveCode(code);
-    setConnStatus("connecting");
-    setStatusMessage(null);
-    setHeartbeatMs(null);
-    setManifestFiles([]);
-    setTotalSize(0);
-    setFileStatuses([]);
-    setSaveTarget(null);
-    setTransferStats(null);
-    setTransferStartedAt(null);
-    setTransferStoppedAt(null);
+  const connectDirect = useCallback(
+    (code: string, initialFiles?: P2PFileMeta[], initialTotalSize?: number) => {
+      p2pSessionRef.current?.destroy();
+      const preFiles = initialFiles && initialFiles.length > 0 ? initialFiles : [];
+      const preTotal =
+        typeof initialTotalSize === "number" && initialTotalSize > 0
+          ? initialTotalSize
+          : preFiles.reduce((s, f) => s + f.size, 0);
 
-    let tracker: ReturnType<typeof createSpeedTracker> | null = null;
-    let totalFilesCount = 1;
-    let expectedTotalBytes = 0;
+      setActiveCode(code);
+      setConnStatus("connecting");
+      setStatusMessage(null);
+      setError(null);
+      setHeartbeatMs(null);
+      setManifestFiles(preFiles);
+      setTotalSize(preTotal);
+      setFileStatuses(preFiles.map(() => "waiting"));
+      setSaveTarget(null);
+      setTransferStats(null);
+      setTransferStartedAt(null);
+      setTransferStoppedAt(null);
 
-    p2pSessionRef.current = createP2PReceiverSession(code, {
-      onManifest: (files, total) => {
-        setManifestFiles(files);
-        setTotalSize(total);
-        setFileStatuses(files.map(() => "waiting"));
-        totalFilesCount = files.length;
-        expectedTotalBytes = total;
-        tracker = createSpeedTracker(total);
-      },
-      onHeartbeat: (ms) => setHeartbeatMs(ms),
-      onStatusChange: (status, msg) => {
-        setConnStatus(status);
-        setStatusMessage(msg ?? null);
-        if (status === "receiving") {
-          setTransferStartedAt(Date.now());
-          setTransferStoppedAt(null);
-          setTransferStats({
-            percent: 0,
-            loadedBytes: 0,
-            totalBytes: expectedTotalBytes,
-            speedBps: 0,
-          });
-        } else if (status === "completed") {
-          setTransferStoppedAt(Date.now());
-        } else if (status === "peer-offline") {
-          setHeartbeatMs(null);
-          setTransferStoppedAt((prev) => prev ?? Date.now());
-        }
-      },
-      onProgress: (batchBytes, fileIdx, _fileLoaded, fileDone) => {
-        setCurrentFileIdx(fileIdx);
-        setFileStatuses((prev) =>
-          prev.map((st, idx) =>
-            idx < fileIdx ? "saved" : idx === fileIdx ? (fileDone ? "saved" : "saving") : st
-          )
-        );
-        if (tracker) {
-          setTransferStats(
-            tracker.sample(batchBytes, fileDone && fileIdx === totalFilesCount - 1)
-          );
-        }
-      },
-    });
-  }, []);
+      let tracker: ReturnType<typeof createSpeedTracker> | null =
+        preTotal > 0 ? createSpeedTracker(preTotal) : null;
+      let totalFilesCount = preFiles.length || 1;
+      let expectedTotalBytes = preTotal;
+      let lastTrackedFileIdx = -1;
+      let lastTrackedDone = false;
+
+      try {
+        p2pSessionRef.current = createP2PReceiverSession(code, {
+          onManifest: (files, total) => {
+            setManifestFiles(files);
+            setTotalSize(total);
+            setFileStatuses(files.map(() => "waiting"));
+            totalFilesCount = files.length;
+            expectedTotalBytes = total;
+            tracker = createSpeedTracker(total);
+          },
+          onHeartbeat: (ms) => setHeartbeatMs(ms),
+          onStatusChange: (status, msg) => {
+            setConnStatus(status);
+            setStatusMessage(msg ?? null);
+            if (status === "error" && msg) {
+              setError(msg);
+            } else if (status === "connected" || status === "receiving") {
+              setError(null);
+            }
+            if (status === "receiving") {
+              if (!tracker && expectedTotalBytes > 0) {
+                tracker = createSpeedTracker(expectedTotalBytes);
+              }
+              setTransferStartedAt(Date.now());
+              setTransferStoppedAt(null);
+              setTransferStats({
+                percent: 0,
+                loadedBytes: 0,
+                totalBytes: expectedTotalBytes,
+                speedBps: 0,
+              });
+            } else if (status === "completed") {
+              setTransferStoppedAt(Date.now());
+            } else if (status === "peer-offline") {
+              setHeartbeatMs(null);
+              setTransferStoppedAt((prev) => prev ?? Date.now());
+            }
+          },
+          onProgress: (batchBytes, fileIdx, _fileLoaded, fileDone) => {
+            if (fileIdx !== lastTrackedFileIdx || fileDone !== lastTrackedDone) {
+              lastTrackedFileIdx = fileIdx;
+              lastTrackedDone = fileDone;
+              setCurrentFileIdx(fileIdx);
+              setFileStatuses((prev) =>
+                prev.map((st, idx) =>
+                  idx < fileIdx ? "saved" : idx === fileIdx ? (fileDone ? "saved" : "saving") : st
+                )
+              );
+            }
+            if (tracker) {
+              setTransferStats(
+                tracker.sample(batchBytes, fileDone && fileIdx === totalFilesCount - 1)
+              );
+            }
+          },
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Could not initialize live receiver channel.";
+        setConnStatus("error");
+        setStatusMessage(msg);
+        setError(msg);
+      }
+    },
+    []
+  );
 
   const lookupCode = useCallback(
     async (fullCode: string) => {
@@ -179,7 +218,13 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           return;
         }
 
-        connectDirect(data.code);
+        const initialFiles = Array.isArray(data.files)
+          ? (data.files as P2PFileMeta[])
+          : undefined;
+        const initialTotalSize =
+          typeof data.totalSize === "number" ? data.totalSize : undefined;
+
+        connectDirect(data.code, initialFiles, initialTotalSize);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Failed to verify code.");
@@ -362,15 +407,16 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
                 ? statusMessage || "Uploader is offline"
                 : statusMessage || "Connection error";
 
-    const heartbeatState = isOffline
-      ? "offline"
-      : isCompleted
-        ? "completed"
-        : isReceiving
-          ? "active"
-          : isConnected
-            ? "connected"
-            : "waiting";
+    const heartbeatState =
+      isOffline || connStatus === "error"
+        ? "offline"
+        : isCompleted
+          ? "completed"
+          : isReceiving
+            ? "active"
+            : isConnected
+              ? "connected"
+              : "waiting";
 
     return (
       <div className="smooth-stage-enter space-y-4">
@@ -378,6 +424,19 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           <div className="flex items-center gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/12 px-3.5 py-2.5 text-xs font-semibold text-amber-100">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" />
             <span>Keep this browser and page open until download completes.</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-400/35 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-100">
+            <span>{error}</span>
+            <button
+              type="button"
+              onClick={() => connectDirect(activeCode, manifestFiles, totalSize)}
+              className="shrink-0 rounded-xl border border-rose-300/40 bg-rose-400/20 px-3 py-1 text-[11px] font-bold text-white transition hover:bg-rose-400/35 active:scale-[0.97]"
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -409,7 +468,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-400/25 to-emerald-400/25 border border-cyan-300/40 px-3 py-1 text-[11px] font-extrabold tracking-[0.14em] text-cyan-100 uppercase">
                 <Sparkles className="h-3.5 w-3.5 text-cyan-200" />
-                Code {activeCode} • Ready
+                Code {activeCode} • {isConnected || isReceiving || isCompleted ? "Ready" : "Verified"}
               </span>
               <span className="font-mono text-xs font-bold text-cyan-200">
                 {formatBytes(totalSize)}
@@ -492,7 +551,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           />
         )}
 
-        {/* Bottom Running Timer + Verified Pill */}
+        {/* Bottom Running Timer + Retry / Verified Pill */}
         <div className="glass-subcard rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
           {transferStartedAt ? (
             <ElapsedTimer
@@ -502,9 +561,24 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
               label="Transfer Time"
             />
           ) : (
-            <span className="text-xs font-semibold text-white/60">
-              {isConnected ? "Waiting for uploader to click Send..." : "Connecting..."}
+            <span className="text-xs font-semibold text-white/65">
+              {isConnected
+                ? "Connected • Waiting for uploader to click Send"
+                : isOffline || connStatus === "error"
+                  ? statusMessage || "Connection interrupted"
+                  : "Establishing direct stream..."}
             </span>
+          )}
+
+          {(isOffline || connStatus === "error") && (
+            <button
+              type="button"
+              onClick={() => connectDirect(activeCode, manifestFiles, totalSize)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-300/35 bg-cyan-400/15 px-3 py-1.5 text-[11px] font-bold text-cyan-100 transition hover:bg-cyan-400/25 active:scale-[0.97]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Retry Connection</span>
+            </button>
           )}
 
           {isCompleted && (

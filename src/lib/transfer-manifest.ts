@@ -23,6 +23,69 @@ export function isP2PTransferRow(row: Pick<TransferRowLike, "mime_type" | "stora
   );
 }
 
+export interface P2PManifestEntry {
+  name: string;
+  size: number;
+  mimeType: string;
+}
+
+export function serializeP2PStorage(
+  batchId: string,
+  entries: Array<{ fileName: string; fileSize: number; mimeType: string }>
+): string {
+  const files: P2PManifestEntry[] = entries.map((e) => ({
+    name: e.fileName.slice(0, 140),
+    size: e.fileSize,
+    mimeType: e.mimeType || "application/octet-stream",
+  }));
+  const totalSize = entries.reduce((sum, e) => sum + e.fileSize, 0);
+  return `${P2P_PREFIX}${JSON.stringify({ id: batchId, totalSize, files })}`;
+}
+
+export function parseP2PStorage(
+  storagePathField: string,
+  fallbackName: string
+): { totalSize: number; files: P2PManifestEntry[] } {
+  if (storagePathField.startsWith(P2P_PREFIX)) {
+    const raw = storagePathField.slice(P2P_PREFIX.length);
+    if (raw.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw) as {
+          totalSize?: unknown;
+          files?: unknown;
+        };
+        if (Array.isArray(parsed.files) && parsed.files.length > 0) {
+          const files: P2PManifestEntry[] = parsed.files.map((item) => {
+            const entry = (item ?? {}) as Partial<P2PManifestEntry>;
+            return {
+              name: typeof entry.name === "string" && entry.name ? entry.name : "file",
+              size: typeof entry.size === "number" && entry.size >= 0 ? entry.size : 0,
+              mimeType:
+                typeof entry.mimeType === "string" && entry.mimeType
+                  ? entry.mimeType
+                  : "application/octet-stream",
+            };
+          });
+          const totalSize =
+            typeof parsed.totalSize === "number" && parsed.totalSize > 0
+              ? parsed.totalSize
+              : files.reduce((s, f) => s + f.size, 0);
+          return { totalSize, files };
+        }
+      } catch {
+        // Ignore malformed legacy payload and fall through
+      }
+    }
+  }
+
+  return {
+    totalSize: 0,
+    files: fallbackName
+      ? [{ name: fallbackName, size: 0, mimeType: "application/octet-stream" }]
+      : [],
+  };
+}
+
 export function serializeTransferStorage(entries: ManifestFileEntry[]): string {
   if (entries.length === 1) {
     return entries[0].storagePath;

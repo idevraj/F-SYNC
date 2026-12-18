@@ -38,11 +38,28 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  let supabaseOrigin: string | null = null;
+  try {
+    if (process.env.NEXT_PUBLIC_SUPABASE_URL) {
+      supabaseOrigin = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).origin;
+    }
+  } catch {
+    supabaseOrigin = null;
+  }
+
   return (
     <html
       lang="en"
       className={`${syne.variable} ${jakarta.variable} ${jetbrains.variable}`}
     >
+      <head>
+        {supabaseOrigin && (
+          <>
+            <link rel="preconnect" href={supabaseOrigin} crossOrigin="anonymous" />
+            <link rel="dns-prefetch" href={supabaseOrigin} />
+          </>
+        )}
+      </head>
       <body className="min-h-screen antialiased selection:bg-amber-500/30 selection:text-white">
         {children}
       </body>

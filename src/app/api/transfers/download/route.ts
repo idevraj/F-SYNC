@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { handleApiError } from "@/lib/api-response";
 import { deleteTransferRecord } from "@/lib/cleanup";
 import { STORAGE_BUCKET } from "@/lib/constants";
@@ -8,6 +8,7 @@ import { parseTransferFiles } from "@/lib/transfer-manifest";
 
 interface DownloadBody {
   code?: unknown;
+  trackOnly?: unknown;
 }
 
 export async function POST(request: Request) {
@@ -55,11 +56,26 @@ export async function POST(request: Request) {
       );
     }
 
+    const nextCount = (data.download_count ?? 0) + 1;
+    after(async () => {
+      await supabase
+        .from("transfers")
+        .update({ download_count: nextCount })
+        .eq("id", data.id);
+    });
+
+    if (body?.trackOnly === true) {
+      return NextResponse.json({
+        downloadCount: nextCount,
+        expiresAt: data.expires_at,
+      });
+    }
+
     const parsedFiles = parseTransferFiles(data);
 
     const signedResults = await Promise.all(
       parsedFiles.map((file) =>
-        supabase.storage.from(STORAGE_BUCKET).createSignedUrl(file.storagePath, 60, {
+        supabase.storage.from(STORAGE_BUCKET).createSignedUrl(file.storagePath, 120, {
           download: file.name,
         })
       )
@@ -79,12 +95,6 @@ export async function POST(request: Request) {
         downloadUrl: signed.data.signedUrl,
       });
     }
-
-    const nextCount = (data.download_count ?? 0) + 1;
-    await supabase
-      .from("transfers")
-      .update({ download_count: nextCount })
-      .eq("id", data.id);
 
     return NextResponse.json({
       downloadUrl: downloadFiles[0].downloadUrl,

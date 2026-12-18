@@ -1,9 +1,14 @@
 import { NextResponse, after } from "next/server";
 import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, deleteTransferRecord } from "@/lib/cleanup";
+import { STORAGE_BUCKET } from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { isP2PTransferRow, parseTransferFiles } from "@/lib/transfer-manifest";
+import {
+  isP2PTransferRow,
+  parseP2PStorage,
+  parseTransferFiles,
+} from "@/lib/transfer-manifest";
 
 interface LookupBody {
   code?: unknown;
@@ -66,14 +71,32 @@ export async function POST(request: Request) {
     });
 
     if (isP2PTransferRow(data)) {
+      const p2pMeta = parseP2PStorage(data.storage_path, data.file_name);
       return NextResponse.json({
         mode: "p2p",
         code: data.code,
         expiresAt: data.expires_at,
+        totalSize: p2pMeta.totalSize,
+        files: p2pMeta.files,
       });
     }
 
     const parsedFiles = parseTransferFiles(data);
+    // Pre-sign download links right upon verified code unlock to eliminate click-to-download API latency
+    const remainingSec = Math.max(
+      60,
+      Math.ceil((new Date(data.expires_at).getTime() - Date.now()) / 1000) + 60
+    );
+    const signedResults = await Promise.all(
+      parsedFiles.map((file) =>
+        supabase.storage
+          .from(STORAGE_BUCKET)
+          .createSignedUrl(file.storagePath, remainingSec, {
+            download: file.name,
+          })
+          .catch(() => ({ data: null, error: null }))
+      )
+    );
 
     return NextResponse.json({
       mode: "cloud",
@@ -88,6 +111,7 @@ export async function POST(request: Request) {
         fileName: f.name,
         fileSize: f.size,
         mimeType: f.mimeType,
+        downloadUrl: signedResults[index]?.data?.signedUrl ?? undefined,
       })),
     });
   } catch (error) {

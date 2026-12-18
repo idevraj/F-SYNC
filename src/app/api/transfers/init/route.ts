@@ -8,6 +8,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import {
   MAX_FILES_PER_TRANSFER,
   type ManifestFileEntry,
+  serializeP2PStorage,
   serializeTransferStorage,
 } from "@/lib/transfer-manifest";
 
@@ -166,11 +167,11 @@ export async function POST(request: Request) {
     };
 
     if (isP2P) {
-      // Reserve 4-digit PIN only (1 byte placeholder satisfies DB check without touching Storage)
+      // Reserve 4-digit PIN + lightweight metadata (1 byte satisfies DB check without Storage)
       const inserted = await insertRow(
         1,
         "application/x-fsync-p2p",
-        `p2p:${batchId}`,
+        serializeP2PStorage(batchId, files),
         true
       );
 

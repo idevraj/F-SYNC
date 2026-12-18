@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { MAX_FILE_SIZE_BYTES, formatBytes } from "@/lib/constants";
+import { MAX_FILE_SIZE_BYTES, formatBytes, formatSpeed } from "@/lib/constants";
 import { MAX_FILES_PER_TRANSFER } from "@/lib/transfer-manifest";
 import { createSpeedTracker } from "@/lib/transfer-progress";
 import { CountdownRing } from "./CountdownRing";
@@ -35,6 +35,10 @@ interface ActiveTransfer {
   files?: ActiveFileMeta[];
   expiresAt: string;
   deleteToken: string;
+  uploadSummary?: {
+    avgSpeedBps: number;
+    durationMs: number;
+  };
 }
 
 type UploadItemStatus = "queued" | "uploading" | "done";
@@ -55,16 +59,25 @@ function pickRandomDirections(): [ReelDirection, ReelDirection, ReelDirection, R
 function uploadSingleFileToSignedUrl(
   signedUrl: string,
   file: File,
-  onFileBytesLoaded: (loadedBytes: number) => void
+  onFileBytesLoaded: (loadedBytes: number) => void,
+  onStreamFlushed?: () => void
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl);
     xhr.setRequestHeader("x-upsert", "false");
 
+    const progressCap = Math.max(1, Math.floor(file.size * 0.96));
+
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable || event.total <= 0) return;
-      onFileBytesLoaded(Math.min(event.loaded, file.size));
+      const ratio = Math.min(1, event.loaded / event.total);
+      onFileBytesLoaded(Math.min(progressCap, Math.floor(ratio * file.size)));
+    };
+
+    xhr.upload.onload = () => {
+      onFileBytesLoaded(progressCap);
+      onStreamFlushed?.();
     };
 
     xhr.onload = () => {
@@ -100,6 +113,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
   } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [finalizingUpload, setFinalizingUpload] = useState(false);
   const [uploadStatuses, setUploadStatuses] = useState<UploadItemStatus[]>([]);
   const [currentUploadIndex, setCurrentUploadIndex] = useState(0);
   const [uploadStats, setUploadStats] = useState<TransferStats>({
@@ -120,6 +134,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    void fetch("/api/warmup").catch(() => {});
     try {
       const raw = sessionStorage.getItem(STORAGE_KEY);
       if (!raw) return;
@@ -201,6 +216,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
     setSkipRollAnimation(false);
     setLockedReels(0);
     setUploading(true);
+    setFinalizingUpload(false);
     setCurrentUploadIndex(0);
     setUploadStatuses(selectedFiles.map(() => "queued"));
     setUploadStats({
@@ -237,22 +253,35 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
 
       const tracker = createSpeedTracker(totalSelectedBytes);
       let completedBytes = 0;
+      let lastStatsEmit = 0;
 
       // Upload files one by one sequentially under the same 4-digit code
       for (let i = 0; i < selectedFiles.length; i++) {
         const file = selectedFiles[i];
         const signed = signedFiles[i];
+        const isLastFile = i === selectedFiles.length - 1;
         setCurrentUploadIndex(i);
         setUploadStatuses((prev) =>
           prev.map((status, idx) => (idx === i ? "uploading" : status))
         );
 
-        await uploadSingleFileToSignedUrl(signed.signedUrl, file, (fileLoaded) => {
-          const batchLoaded = completedBytes + fileLoaded;
-          const isFinal =
-            i === selectedFiles.length - 1 && fileLoaded >= file.size;
-          setUploadStats(tracker.sample(batchLoaded, isFinal));
-        });
+        await uploadSingleFileToSignedUrl(
+          signed.signedUrl,
+          file,
+          (fileLoaded) => {
+            const batchLoaded = completedBytes + fileLoaded;
+            const isFinal = isLastFile && fileLoaded >= file.size;
+            const now = performance.now();
+            if (!isFinal && now - lastStatsEmit < 65) return;
+            lastStatsEmit = now;
+            setUploadStats(tracker.sample(batchLoaded, isFinal));
+          },
+          () => {
+            if (isLastFile) {
+              setFinalizingUpload(true);
+            }
+          }
+        );
 
         completedBytes += file.size;
         setUploadStatuses((prev) =>
@@ -260,6 +289,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         );
       }
 
+      setFinalizingUpload(true);
       const confirmRes = await fetch("/api/transfers/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -274,6 +304,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         throw new Error(confirmData.error || "Failed to activate 4-digit code.");
       }
 
+      setUploadStats(tracker.sample(totalSelectedBytes, true));
       const transfer: ActiveTransfer = {
         id: confirmData.id,
         code: confirmData.code,
@@ -282,6 +313,10 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         files: selectedFiles.map((f) => ({ name: f.name, size: f.size })),
         expiresAt: confirmData.expiresAt,
         deleteToken: initData.deleteToken,
+        uploadSummary: {
+          avgSpeedBps: tracker.getAverageSpeedBps(totalSelectedBytes),
+          durationMs: tracker.getElapsedMs(),
+        },
       };
 
       setActiveTransfer(transfer);
@@ -295,6 +330,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
       setError(err instanceof Error ? err.message : "Upload failed. Please try again.");
     } finally {
       setUploading(false);
+      setFinalizingUpload(false);
     }
   };
 
@@ -346,8 +382,9 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
 
   if (uploading && selectedFiles.length > 0 && !activeTransfer) {
     const activeFile = selectedFiles[currentUploadIndex] ?? selectedFiles[0];
-    const progressLabel =
-      selectedFiles.length > 1
+    const progressLabel = finalizingUpload
+      ? "Finalizing & locking 4-digit code..."
+      : selectedFiles.length > 1
         ? `F-SYNC Airline (${currentUploadIndex + 1}/${selectedFiles.length}) is taking off...`
         : "F-SYNC Airline is taking off...";
 
@@ -455,7 +492,12 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
                   {headerTitle}
                 </p>
                 <p className="text-xs font-medium text-white/55">
-                  {formatBytes(activeTransfer.fileSize)} •{" "}
+                  {formatBytes(activeTransfer.fileSize)}
+                  {activeTransfer.uploadSummary &&
+                    ` • ${formatSpeed(activeTransfer.uploadSummary.avgSpeedBps)} (${(
+                      activeTransfer.uploadSummary.durationMs / 1000
+                    ).toFixed(1)}s)`}
+                  {" • "}
                   {allLocked ? "Ready to receive" : "Locking 4-digit PIN..."}
                 </p>
               </div>

@@ -20,6 +20,7 @@ import { createSpeedTracker } from "@/lib/transfer-progress";
 import {
   type P2PSenderStatus,
   createP2PSenderSession,
+  warmP2PStack,
 } from "@/lib/webrtc-p2p";
 import { CountdownRing } from "./CountdownRing";
 import { ElapsedTimer } from "./ElapsedTimer";
@@ -83,11 +84,18 @@ export function LargeFileSendPanel({
 
   const totalSelectedBytes = selectedFiles.reduce((sum, f) => sum + f.size, 0);
 
+  // Pre-warm Supabase Realtime & ICE stack as soon as Large Files panel mounts
+  useEffect(() => {
+    warmP2PStack();
+    void fetch("/api/warmup").catch(() => {});
+  }, []);
+
   // Accept files handed over from the Small Files >50 MB suggestion strip
   useEffect(() => {
     if (initialFiles && initialFiles.length > 0 && !lockedSession) {
       setSelectedFiles(initialFiles);
       onConsumeInitialFiles?.();
+      warmP2PStack();
       void fetch("/api/warmup").catch(() => {});
     }
   }, [initialFiles, lockedSession, onConsumeInitialFiles]);
@@ -147,6 +155,7 @@ export function LargeFileSendPanel({
     }
 
     setSelectedFiles(merged);
+    warmP2PStack();
     void fetch("/api/warmup").catch(() => {});
   };
 
@@ -196,12 +205,19 @@ export function LargeFileSendPanel({
       setTransferStoppedAt(null);
 
       const tracker = createSpeedTracker(totalSize);
+      let lastTrackedFileIdx = -1;
+      let lastTrackedDone = false;
 
       p2pSessionRef.current?.destroy();
       p2pSessionRef.current = createP2PSenderSession(data.code, filesSnapshot, {
         onStatusChange: (status, msg) => {
           setConnStatus(status);
           setStatusMessage(msg ?? null);
+          if (status === "error" && msg) {
+            setError(msg);
+          } else if (status === "connected" || status === "sending") {
+            setError(null);
+          }
           if (status === "completed") {
             setTransferStoppedAt(Date.now());
             cleanupRemoteReservation(data.id, data.deleteToken);
@@ -212,18 +228,22 @@ export function LargeFileSendPanel({
         },
         onHeartbeat: (ms) => setHeartbeatMs(ms),
         onProgress: (batchSent, fileIndex, _fileSent, fileDone) => {
-          setCurrentFileIdx(fileIndex);
-          setFileStatuses((prev) =>
-            prev.map((st, idx) =>
-              idx < fileIndex
-                ? "done"
-                : idx === fileIndex
-                  ? fileDone
-                    ? "done"
-                    : "sending"
-                  : st
-            )
-          );
+          if (fileIndex !== lastTrackedFileIdx || fileDone !== lastTrackedDone) {
+            lastTrackedFileIdx = fileIndex;
+            lastTrackedDone = fileDone;
+            setCurrentFileIdx(fileIndex);
+            setFileStatuses((prev) =>
+              prev.map((st, idx) =>
+                idx < fileIndex
+                  ? "done"
+                  : idx === fileIndex
+                    ? fileDone
+                      ? "done"
+                      : "sending"
+                    : st
+              )
+            );
+          }
           setTransferStats(
             tracker.sample(
               batchSent,
@@ -304,15 +324,16 @@ export function LargeFileSendPanel({
                 ? statusMessage || "Downloader is offline"
                 : statusMessage || "Connection error";
 
-    const heartbeatState = isOffline
-      ? "offline"
-      : isCompleted
-        ? "completed"
-        : isTransferActive
-          ? "active"
-          : isConnected
-            ? "connected"
-            : "waiting";
+    const heartbeatState =
+      isOffline || connStatus === "error"
+        ? "offline"
+        : isCompleted
+          ? "completed"
+          : isTransferActive
+            ? "active"
+            : isConnected
+              ? "connected"
+              : "waiting";
 
     return (
       <div className="smooth-stage-enter space-y-4">

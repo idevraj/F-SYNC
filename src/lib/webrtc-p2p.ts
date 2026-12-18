@@ -1,17 +1,43 @@
 import type { RealtimeChannel } from "@supabase/supabase-js";
-import { getSupabaseBrowser } from "./supabase-browser";
+import { getSupabaseBrowser, warmSupabaseRealtime } from "./supabase-browser";
 
 export const CHUNK_SIZE = 64 * 1024; // 64 KB chunks
-const BUFFER_HIGH_WATER = 1024 * 1024; // 1 MB
+const BUFFER_HIGH_WATER = 512 * 1024; // 512 KB (keeps latency low & pipeline fed)
 const BUFFER_LOW_THRESHOLD = 256 * 1024; // 256 KB
-export const LARGE_BLOB_WARN_BYTES = 750 * 1024 * 1024; // 750 MB warning for browsers without disk stream
+export const LARGE_BLOB_WARN_BYTES = 750 * 1024 * 1024; // 750 MB warning without disk stream
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: "stun:stun.l.google.com:19302" },
-    { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:global.stun.twilio.com:3478" },
+];
+
+let cachedIceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
+let rtcWarmAttempted = false;
+
+export function warmP2PStack(): void {
+  warmSupabaseRealtime();
+  if (typeof window === "undefined" || rtcWarmAttempted) return;
+  rtcWarmAttempted = true;
+  void fetch("/api/rtc-config")
+    .then(async (res) => {
+      if (!res.ok) return;
+      const data = (await res.json()) as { iceServers?: unknown };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        cachedIceServers = data.iceServers as RTCIceServer[];
+      }
+    })
+    .catch(() => {});
+}
+
+function getRtcConfig(): RTCConfiguration {
+  return {
+    iceServers: cachedIceServers,
+    iceCandidatePoolSize: 4,
+  };
+}
 
 export interface P2PFileMeta {
   name: string;
@@ -111,20 +137,64 @@ function waitForBufferLow(channel: RTCDataChannel): Promise<void> {
   }
   return new Promise((resolve, reject) => {
     channel.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
-    const onLow = () => {
-      cleanup();
-      resolve();
-    };
-    const onClose = () => {
-      cleanup();
-      reject(new Error("Peer connection closed during transfer."));
-    };
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
     const cleanup = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
       channel.removeEventListener("bufferedamountlow", onLow);
       channel.removeEventListener("close", onClose);
     };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const onLow = () => finish();
+
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Peer connection closed during transfer."));
+    };
+
     channel.addEventListener("bufferedamountlow", onLow);
     channel.addEventListener("close", onClose);
+
+    // Fallback poll in case a browser misses bufferedamountlow
+    pollTimer = setInterval(() => {
+      if (channel.readyState !== "open") {
+        onClose();
+      } else if (channel.bufferedAmount <= BUFFER_LOW_THRESHOLD) {
+        finish();
+      }
+    }, 60);
+  });
+}
+
+function waitForBufferDrain(channel: RTCDataChannel, timeoutMs = 8000): Promise<void> {
+  if (channel.bufferedAmount === 0 || channel.readyState !== "open") {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const timer = setInterval(() => {
+      if (
+        channel.bufferedAmount === 0 ||
+        channel.readyState !== "open" ||
+        Date.now() >= deadline
+      ) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 50);
   });
 }
 
@@ -140,7 +210,9 @@ function triggerBlobSave(blob: Blob, fileName: string) {
 }
 
 type SignalMessage =
+  | { kind: "sender-ready" }
   | { kind: "join"; peerId: string }
+  | { kind: "ice-restart"; peerId: string }
   | { kind: "busy"; targetPeerId: string }
   | { kind: "offer"; targetPeerId: string; sdp: RTCSessionDescriptionInit }
   | { kind: "answer"; peerId: string; sdp: RTCSessionDescriptionInit }
@@ -154,6 +226,7 @@ type ControlMessage =
   | { type: "transfer-complete" }
   | { type: "hb-ping"; ts: number }
   | { type: "hb-pong"; ts: number }
+  | { type: "rx-ack"; batchLoaded: number }
   | { type: "peer-closing" };
 
 export interface SenderSessionCallbacks {
@@ -172,15 +245,28 @@ export function createP2PSenderSession(
   files: File[],
   callbacks: SenderSessionCallbacks
 ) {
+  warmP2PStack();
   const supabase = getSupabaseBrowser();
   const channelName = `fsync-p2p-${code}`;
   let channel: RealtimeChannel | null = null;
   let pc: RTCPeerConnection | null = null;
   let dataChannel: RTCDataChannel | null = null;
+  let ctrlChannel: RTCDataChannel | null = null;
   let activePeerId: string | null = null;
+  let handshakeStartedAt = 0;
+  let handshakeAttemptId = 0;
+  let offerInFlight = false;
+  let localOfferSdp: RTCSessionDescriptionInit | null = null;
+  let gatheredLocalIce: RTCIceCandidateInit[] = [];
   let pendingIce: RTCIceCandidateInit[] = [];
+  let iceRestartAttempted = false;
+
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let handshakeWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let signalingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let signalingRetries = 0;
   let lastPongAt = 0;
+  let lastAckedBytes = 0;
   let destroyed = false;
   let transferStarted = false;
   let transferCompleted = false;
@@ -194,7 +280,22 @@ export function createP2PSenderSession(
     }
   };
 
+  const stopWatchdog = () => {
+    if (handshakeWatchdog) {
+      clearTimeout(handshakeWatchdog);
+      handshakeWatchdog = null;
+    }
+  };
+
+  const stopSignalingRetry = () => {
+    if (signalingRetryTimer) {
+      clearTimeout(signalingRetryTimer);
+      signalingRetryTimer = null;
+    }
+  };
+
   const releaseSignaling = () => {
+    stopSignalingRetry();
     if (channel) {
       const ch = channel;
       channel = null;
@@ -204,15 +305,32 @@ export function createP2PSenderSession(
 
   const closePeerOnly = () => {
     stopHeartbeat();
-    if (dataChannel) {
-      try {
-        dataChannel.close();
-      } catch {
-        // Ignore
+    stopWatchdog();
+    offerInFlight = false;
+    localOfferSdp = null;
+    gatheredLocalIce = [];
+    iceRestartAttempted = false;
+    lastAckedBytes = 0;
+
+    for (const ch of [ctrlChannel, dataChannel]) {
+      if (ch) {
+        ch.onopen = null;
+        ch.onmessage = null;
+        ch.onclose = null;
+        try {
+          ch.close();
+        } catch {
+          // Ignore
+        }
       }
-      dataChannel = null;
     }
+    ctrlChannel = null;
+    dataChannel = null;
+
     if (pc) {
+      pc.onicecandidate = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
       try {
         pc.close();
       } catch {
@@ -220,6 +338,7 @@ export function createP2PSenderSession(
       }
       pc = null;
     }
+
     activePeerId = null;
     pendingIce = [];
   };
@@ -229,17 +348,68 @@ export function createP2PSenderSession(
     closePeerOnly();
     transferStarted = false;
     callbacks.onStatusChange("peer-offline", "Downloader is offline");
-    // Re-subscribe briefly so the downloader can reconnect using the same 4-digit code
     ensureSignaling();
   };
 
   const sendSignal = (payload: SignalMessage) => {
     if (!channel) return;
-    void channel.send({
-      type: "broadcast",
-      event: "signal",
-      payload,
-    });
+    void channel
+      .send({
+        type: "broadcast",
+        event: "signal",
+        payload,
+      })
+      .catch(() => {});
+  };
+
+  const sendCtrl = (msg: ControlMessage) => {
+    const target =
+      ctrlChannel && ctrlChannel.readyState === "open"
+        ? ctrlChannel
+        : dataChannel && dataChannel.readyState === "open"
+          ? dataChannel
+          : null;
+    if (!target) return;
+    try {
+      target.send(JSON.stringify(msg));
+    } catch {
+      // Ignore send on closing channel
+    }
+  };
+
+  const startHeartbeat = () => {
+    stopHeartbeat();
+    lastPongAt = Date.now();
+    sendCtrl({ type: "hb-ping", ts: Date.now() });
+    heartbeatTimer = setInterval(() => {
+      if (
+        destroyed ||
+        transferCompleted ||
+        !dataChannel ||
+        dataChannel.readyState !== "open"
+      ) {
+        return;
+      }
+      if (Date.now() - lastPongAt > 6500) {
+        handlePeerDrop();
+        return;
+      }
+      sendCtrl({ type: "hb-ping", ts: Date.now() });
+    }, 2000);
+  };
+
+  const triggerIceRestart = async (conn: RTCPeerConnection, targetPeerId: string) => {
+    if (destroyed || pc !== conn || iceRestartAttempted) return;
+    iceRestartAttempted = true;
+    try {
+      const offer = await conn.createOffer({ iceRestart: true });
+      if (destroyed || pc !== conn) return;
+      await conn.setLocalDescription(offer);
+      localOfferSdp = offer;
+      sendSignal({ kind: "offer", targetPeerId, sdp: offer });
+    } catch {
+      // Ignore ICE restart failure; watchdog handles timeout cleanly
+    }
   };
 
   const ensureSignaling = () => {
@@ -250,50 +420,68 @@ export function createP2PSenderSession(
     channel = ch;
 
     ch.on("broadcast", { event: "signal" }, async ({ payload }) => {
-      if (destroyed) return;
+      if (destroyed || channel !== ch) return;
       const msg = payload as SignalMessage;
 
       if (msg.kind === "join") {
+        // Another downloader wants to connect
         if (activePeerId && activePeerId !== msg.peerId) {
-          sendSignal({ kind: "busy", targetPeerId: msg.peerId });
-          return;
+          const isStillLive =
+            dataChannel?.readyState === "open" ||
+            Date.now() - handshakeStartedAt < 10_000;
+          if (isStillLive) {
+            sendSignal({ kind: "busy", targetPeerId: msg.peerId });
+            return;
+          }
+        }
+
+        // Ignore/replay for duplicate join retries from the SAME downloader during active handshake
+        if (activePeerId === msg.peerId && pc) {
+          if (dataChannel?.readyState === "open") {
+            return;
+          }
+          if (offerInFlight) {
+            return;
+          }
+          if (localOfferSdp && Date.now() - handshakeStartedAt < 4000) {
+            sendSignal({
+              kind: "offer",
+              targetPeerId: msg.peerId,
+              sdp: localOfferSdp,
+            });
+            for (const cand of gatheredLocalIce) {
+              sendSignal({ kind: "ice", targetPeerId: msg.peerId, candidate: cand });
+            }
+            return;
+          }
         }
 
         closePeerOnly();
         activePeerId = msg.peerId;
-        const conn = new RTCPeerConnection(RTC_CONFIG);
+        handshakeStartedAt = Date.now();
+        offerInFlight = true;
+        const attemptGen = ++handshakeAttemptId;
+
+        const conn = new RTCPeerConnection(getRtcConfig());
         pc = conn;
 
         const dc = conn.createDataChannel("fsync-files", { ordered: true });
         dc.binaryType = "arraybuffer";
         dataChannel = dc;
 
-        conn.onicecandidate = (e) => {
-          if (e.candidate && activePeerId === msg.peerId) {
-            sendSignal({
-              kind: "ice",
-              targetPeerId: msg.peerId,
-              candidate: e.candidate.toJSON(),
-            });
-          }
-        };
+        const cc = conn.createDataChannel("fsync-ctrl", { ordered: true });
+        ctrlChannel = cc;
 
-        conn.onconnectionstatechange = () => {
-          if (
-            conn.connectionState === "disconnected" ||
-            conn.connectionState === "failed" ||
-            conn.connectionState === "closed"
-          ) {
-            handlePeerDrop();
-          }
-        };
-
-        dc.onopen = () => {
-          if (destroyed) return;
-          // Disconnect Supabase Realtime immediately once direct WebRTC DataChannel is open
+        let openedNotified = false;
+        const handleOpen = () => {
+          if (destroyed || pc !== conn || openedNotified) return;
+          if (dc.readyState !== "open") return;
+          openedNotified = true;
+          stopWatchdog();
+          // Free Supabase Realtime once direct DataChannel is open
           releaseSignaling();
 
-          const manifest: ControlMessage = {
+          sendCtrl({
             type: "manifest",
             files: files.map((f) => ({
               name: f.name,
@@ -301,68 +489,131 @@ export function createP2PSenderSession(
               mimeType: f.type || "application/octet-stream",
             })),
             totalSize,
-          };
-          dc.send(JSON.stringify(manifest));
+          });
 
-          lastPongAt = Date.now();
-          stopHeartbeat();
-          dc.send(JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage));
-          heartbeatTimer = setInterval(() => {
-            if (destroyed || transferCompleted || dc.readyState !== "open") return;
-            if (Date.now() - lastPongAt > 6000) {
-              handlePeerDrop();
-              return;
-            }
-            try {
-              dc.send(
-                JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage)
-              );
-            } catch {
-              handlePeerDrop();
-            }
-          }, 2000);
-
+          startHeartbeat();
           callbacks.onStatusChange("connected");
         };
 
-        dc.onmessage = (event) => {
-          if (typeof event.data === "string") {
-            try {
-              const ctrl = JSON.parse(event.data) as ControlMessage;
-              if (ctrl.type === "hb-pong") {
-                lastPongAt = Date.now();
-                callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
-              } else if (ctrl.type === "hb-ping" && dc.readyState === "open") {
-                lastPongAt = Date.now();
-                dc.send(
-                  JSON.stringify({ type: "hb-pong", ts: ctrl.ts } satisfies ControlMessage)
-                );
-              } else if (ctrl.type === "peer-closing") {
-                handlePeerDrop();
+        const handleCtrlMessage = (raw: string) => {
+          if (destroyed || pc !== conn) return;
+          try {
+            const ctrl = JSON.parse(raw) as ControlMessage;
+            if (ctrl.type === "hb-pong") {
+              lastPongAt = Date.now();
+              callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
+            } else if (ctrl.type === "hb-ping") {
+              lastPongAt = Date.now();
+              sendCtrl({ type: "hb-pong", ts: ctrl.ts });
+            } else if (ctrl.type === "rx-ack") {
+              if (ctrl.batchLoaded > lastAckedBytes) {
+                lastAckedBytes = ctrl.batchLoaded;
               }
-            } catch {
-              // Ignore malformed control payload
+            } else if (ctrl.type === "peer-closing") {
+              handlePeerDrop();
+            }
+          } catch {
+            // Ignore malformed control payload
+          }
+        };
+
+        conn.onicecandidate = (e) => {
+          if (destroyed || pc !== conn) return;
+          if (e.candidate && activePeerId === msg.peerId) {
+            const cand = e.candidate.toJSON();
+            gatheredLocalIce.push(cand);
+            sendSignal({
+              kind: "ice",
+              targetPeerId: msg.peerId,
+              candidate: cand,
+            });
+          }
+        };
+
+        conn.oniceconnectionstatechange = () => {
+          if (destroyed || pc !== conn) return;
+          if (conn.iceConnectionState === "failed") {
+            if (!iceRestartAttempted && activePeerId === msg.peerId) {
+              void triggerIceRestart(conn, msg.peerId);
+            } else {
+              handlePeerDrop();
             }
           }
         };
 
+        conn.onconnectionstatechange = () => {
+          if (destroyed || pc !== conn) return;
+          if (conn.connectionState === "failed" || conn.connectionState === "closed") {
+            handlePeerDrop();
+          } else if (conn.connectionState === "disconnected" && dataChannel?.readyState !== "open") {
+            handlePeerDrop();
+          }
+        };
+
+        dc.onopen = handleOpen;
+        cc.onopen = () => {
+          if (destroyed || pc !== conn) return;
+          if (dc.readyState === "open" && !openedNotified) {
+            handleOpen();
+          }
+        };
+
+        dc.onmessage = (event) => {
+          if (typeof event.data === "string") handleCtrlMessage(event.data);
+        };
+        cc.onmessage = (event) => {
+          if (typeof event.data === "string") handleCtrlMessage(event.data);
+        };
+
         dc.onclose = () => {
+          if (destroyed || pc !== conn) return;
           handlePeerDrop();
         };
 
-        const offer = await conn.createOffer();
-        await conn.setLocalDescription(offer);
-        sendSignal({
-          kind: "offer",
-          targetPeerId: msg.peerId,
-          sdp: offer,
-        });
-      } else if (msg.kind === "answer" && msg.peerId === activePeerId && pc) {
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-        for (const cand of pendingIce) {
-          await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        handshakeWatchdog = setTimeout(() => {
+          if (destroyed || pc !== conn || dc.readyState === "open") return;
+          if (!iceRestartAttempted) {
+            void triggerIceRestart(conn, msg.peerId);
+          }
+        }, 5500);
+
+        try {
+          const offer = await conn.createOffer();
+          if (destroyed || attemptGen !== handshakeAttemptId || pc !== conn) return;
+          await conn.setLocalDescription(offer);
+          if (destroyed || attemptGen !== handshakeAttemptId || pc !== conn) return;
+          localOfferSdp = offer;
+          offerInFlight = false;
+          sendSignal({
+            kind: "offer",
+            targetPeerId: msg.peerId,
+            sdp: offer,
+          });
+        } catch {
+          offerInFlight = false;
+          if (!destroyed && pc === conn) {
+            handlePeerDrop();
+          }
         }
-        pendingIce = [];
+      } else if (
+        msg.kind === "ice-restart" &&
+        msg.peerId === activePeerId &&
+        pc
+      ) {
+        void triggerIceRestart(pc, msg.peerId);
+      } else if (msg.kind === "answer" && msg.peerId === activePeerId && pc) {
+        const targetPc = pc;
+        try {
+          await targetPc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          if (destroyed || pc !== targetPc) return;
+          const queued = pendingIce;
+          pendingIce = [];
+          for (const cand of queued) {
+            await targetPc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+          }
+        } catch {
+          // Ignore stale answer mismatch
+        }
       } else if (msg.kind === "ice" && msg.peerId === activePeerId && pc) {
         if (pc.remoteDescription) {
           await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(() => {});
@@ -372,7 +623,29 @@ export function createP2PSenderSession(
       }
     });
 
-    ch.subscribe();
+    ch.subscribe((status) => {
+      if (destroyed || channel !== ch) return;
+      if (status === "SUBSCRIBED") {
+        signalingRetries = 0;
+        sendSignal({ kind: "sender-ready" });
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        if (channel === ch) {
+          channel = null;
+          void supabase.removeChannel(ch).catch(() => {});
+        }
+        if (signalingRetries < 3) {
+          signalingRetries += 1;
+          signalingRetryTimer = setTimeout(() => {
+            if (!destroyed) ensureSignaling();
+          }, 700 * signalingRetries);
+        } else {
+          callbacks.onStatusChange(
+            "error",
+            "Live signaling unreachable. Check connection and try again."
+          );
+        }
+      }
+    });
   };
 
   ensureSignaling();
@@ -389,74 +662,122 @@ export function createP2PSenderSession(
       const dc = dataChannel;
       dc.send(JSON.stringify({ type: "start-transfer" } satisfies ControlMessage));
 
-      let batchBytesSent = 0;
+      let batchBytesQueued = 0;
+      let highestReported = 0;
+      let currentIdx = 0;
+      let currentFileOffset = 0;
+      let currentFileSize = files[0]?.size ?? 0;
+      let lastUiEmitAt = 0;
+      let lastEmittedFileIdx = -1;
 
-      for (let i = 0; i < files.length; i++) {
-        if (destroyed || dc.readyState !== "open") {
-          throw new Error("Downloader went offline.");
+      const emitThrottled = (
+        fileIdx: number,
+        fileDone: boolean,
+        force = false
+      ) => {
+        const now = performance.now();
+        if (!force && fileIdx === lastEmittedFileIdx && now - lastUiEmitAt < 85) {
+          return;
         }
-
-        const file = files[i];
-        dc.send(
-          JSON.stringify({
-            type: "file-start",
-            index: i,
-            name: file.name,
-            size: file.size,
-            mimeType: file.type || "application/octet-stream",
-          } satisfies ControlMessage)
+        const inFlight = Math.max(0, dc.bufferedAmount);
+        const bufferedEstimate = Math.max(0, batchBytesQueued - inFlight);
+        const liveBytes =
+          lastAckedBytes > 0
+            ? lastAckedBytes
+            : Math.min(bufferedEstimate, 256 * 1024);
+        const flushedTotal = Math.max(
+          highestReported,
+          Math.min(totalSize, liveBytes)
         );
+        highestReported = flushedTotal;
 
-        let offset = 0;
-        while (offset < file.size) {
+        const fileSentEstimate = fileDone
+          ? currentFileSize
+          : Math.max(0, currentFileOffset - Math.min(currentFileOffset, inFlight));
+
+        lastUiEmitAt = now;
+        lastEmittedFileIdx = fileIdx;
+        callbacks.onProgress(flushedTotal, fileIdx, fileSentEstimate, fileDone);
+      };
+
+      // Continuous 100ms ticker so Sender stats NEVER freeze during bufferedAmount pauses
+      const statsTicker = setInterval(() => {
+        if (destroyed || dc.readyState !== "open" || transferCompleted) return;
+        emitThrottled(currentIdx, false, true);
+      }, 100);
+
+      try {
+        for (let i = 0; i < files.length; i++) {
           if (destroyed || dc.readyState !== "open") {
             throw new Error("Downloader went offline.");
           }
-          await waitForBufferLow(dc);
 
-          const nextEnd = Math.min(file.size, offset + CHUNK_SIZE);
-          const buffer = await file.slice(offset, nextEnd).arrayBuffer();
-          dc.send(buffer);
-          offset = nextEnd;
-          batchBytesSent += buffer.byteLength;
+          const file = files[i];
+          currentIdx = i;
+          currentFileOffset = 0;
+          currentFileSize = file.size;
 
-          callbacks.onProgress(batchBytesSent, i, offset, false);
+          dc.send(
+            JSON.stringify({
+              type: "file-start",
+              index: i,
+              name: file.name,
+              size: file.size,
+              mimeType: file.type || "application/octet-stream",
+            } satisfies ControlMessage)
+          );
+          emitThrottled(i, false, true);
+
+          let offset = 0;
+          while (offset < file.size) {
+            if (destroyed || dc.readyState !== "open") {
+              throw new Error("Downloader went offline.");
+            }
+            if (dc.bufferedAmount > BUFFER_HIGH_WATER) {
+              await waitForBufferLow(dc);
+            }
+
+            const nextEnd = Math.min(file.size, offset + CHUNK_SIZE);
+            const buffer = await file.slice(offset, nextEnd).arrayBuffer();
+            if (destroyed || dc.readyState !== "open") {
+              throw new Error("Downloader went offline.");
+            }
+            dc.send(buffer);
+            offset = nextEnd;
+            currentFileOffset = offset;
+            batchBytesQueued += buffer.byteLength;
+
+            emitThrottled(i, false, false);
+          }
+
+          dc.send(JSON.stringify({ type: "file-end", index: i } satisfies ControlMessage));
+          emitThrottled(i, i < files.length - 1, true);
         }
 
-        dc.send(JSON.stringify({ type: "file-end", index: i } satisfies ControlMessage));
-        callbacks.onProgress(batchBytesSent, i, file.size, true);
-      }
+        // Wait until local SCTP buffer drains before marking 100% completed
+        await waitForBufferDrain(dc);
+        highestReported = totalSize;
+        emitThrottled(Math.max(0, files.length - 1), true, true);
 
-      dc.send(JSON.stringify({ type: "transfer-complete" } satisfies ControlMessage));
-      transferCompleted = true;
-      stopHeartbeat();
-      callbacks.onStatusChange("completed");
+        dc.send(JSON.stringify({ type: "transfer-complete" } satisfies ControlMessage));
+        transferCompleted = true;
+        stopHeartbeat();
+        callbacks.onStatusChange("completed");
+      } finally {
+        clearInterval(statsTicker);
+      }
     },
 
     notifyClosing() {
-      if (dataChannel && dataChannel.readyState === "open") {
-        try {
-          dataChannel.send(
-            JSON.stringify({ type: "peer-closing" } satisfies ControlMessage)
-          );
-        } catch {
-          // Ignore
-        }
-      }
+      sendCtrl({ type: "peer-closing" });
     },
 
     destroy() {
       destroyed = true;
       stopHeartbeat();
-      if (dataChannel && dataChannel.readyState === "open") {
-        try {
-          dataChannel.send(
-            JSON.stringify({ type: "peer-closing" } satisfies ControlMessage)
-          );
-        } catch {
-          // Ignore
-        }
-      }
+      stopWatchdog();
+      stopSignalingRetry();
+      sendCtrl({ type: "peer-closing" });
       releaseSignaling();
       closePeerOnly();
     },
@@ -479,6 +800,7 @@ export function createP2PReceiverSession(
   code: string,
   callbacks: ReceiverSessionCallbacks
 ) {
+  warmP2PStack();
   const supabase = getSupabaseBrowser();
   const channelName = `fsync-p2p-${code}`;
   const myPeerId =
@@ -489,12 +811,18 @@ export function createP2PReceiverSession(
   let channel: RealtimeChannel | null = null;
   let pc: RTCPeerConnection | null = null;
   let dataChannel: RTCDataChannel | null = null;
+  let ctrlChannel: RTCDataChannel | null = null;
   let joinTimer: ReturnType<typeof setInterval> | null = null;
+  let subscribeWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let connectRestartTimer: ReturnType<typeof setTimeout> | null = null;
+  let connectFailTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
   let lastPongAt = 0;
   let pendingIce: RTCIceCandidateInit[] = [];
   let destroyed = false;
   let offerReceived = false;
+  let isChannelOpen = false;
   let transferCompleted = false;
   let saveTarget: SaveTarget | null = null;
 
@@ -506,13 +834,29 @@ export function createP2PReceiverSession(
   let currentChunks: Uint8Array<ArrayBuffer>[] = [];
   let currentWritable: Awaited<ReturnType<DiskFileHandleLike["createWritable"]>> | null =
     null;
-  // Serialize async writes to FileSystemWritableFileStream so chunk order is strictly preserved
   let writeChain: Promise<void> = Promise.resolve();
+  let lastProgressEmitAt = 0;
+  let lastAckSentAt = 0;
 
   const stopJoinRetries = () => {
     if (joinTimer) {
       clearInterval(joinTimer);
       joinTimer = null;
+    }
+  };
+
+  const stopWatchdogs = () => {
+    if (subscribeWatchdog) {
+      clearTimeout(subscribeWatchdog);
+      subscribeWatchdog = null;
+    }
+    if (connectRestartTimer) {
+      clearTimeout(connectRestartTimer);
+      connectRestartTimer = null;
+    }
+    if (connectFailTimer) {
+      clearTimeout(connectFailTimer);
+      connectFailTimer = null;
     }
   };
 
@@ -532,9 +876,41 @@ export function createP2PReceiverSession(
     }
   };
 
+  const closeCurrentPeer = () => {
+    stopHeartbeat();
+    for (const ch of [ctrlChannel, dataChannel]) {
+      if (ch) {
+        ch.onopen = null;
+        ch.onmessage = null;
+        ch.onclose = null;
+        try {
+          ch.close();
+        } catch {
+          // Ignore
+        }
+      }
+    }
+    ctrlChannel = null;
+    dataChannel = null;
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.onconnectionstatechange = null;
+      pc.oniceconnectionstatechange = null;
+      pc.ondatachannel = null;
+      try {
+        pc.close();
+      } catch {
+        // Ignore
+      }
+      pc = null;
+    }
+  };
+
   const handleSenderDrop = () => {
     if (destroyed || transferCompleted) return;
     stopHeartbeat();
+    stopWatchdogs();
+    stopJoinRetries();
     callbacks.onStatusChange("peer-offline", "Uploader is offline");
   };
 
@@ -545,18 +921,228 @@ export function createP2PReceiverSession(
 
   const sendSignal = (payload: SignalMessage) => {
     if (!channel) return;
-    void channel.send({
-      type: "broadcast",
-      event: "signal",
-      payload,
-    });
+    void channel
+      .send({
+        type: "broadcast",
+        event: "signal",
+        payload,
+      })
+      .catch(() => {});
+  };
+
+  const sendCtrl = (msg: ControlMessage) => {
+    const target =
+      ctrlChannel && ctrlChannel.readyState === "open"
+        ? ctrlChannel
+        : dataChannel && dataChannel.readyState === "open"
+          ? dataChannel
+          : null;
+    if (!target) return;
+    try {
+      target.send(JSON.stringify(msg));
+    } catch {
+      // Ignore closed channel
+    }
+  };
+
+  const armConnectWatchdogs = () => {
+    stopWatchdogs();
+    connectRestartTimer = setTimeout(() => {
+      if (destroyed || isChannelOpen) return;
+      if (channel) {
+        sendSignal({ kind: "ice-restart", peerId: myPeerId });
+      }
+    }, 5500);
+
+    connectFailTimer = setTimeout(() => {
+      if (destroyed || isChannelOpen) return;
+      releaseSignaling();
+      closeCurrentPeer();
+      callbacks.onStatusChange(
+        "error",
+        "Could not reach uploader directly (firewall or strict NAT blocked peer link). Tap Retry to try again."
+      );
+    }, 15_000);
+  };
+
+  const handleControlPayload = (raw: string) => {
+    try {
+      const ctrl = JSON.parse(raw) as ControlMessage;
+
+      if (ctrl.type === "hb-ping") {
+        lastPongAt = Date.now();
+        sendCtrl({ type: "hb-pong", ts: ctrl.ts });
+      } else if (ctrl.type === "hb-pong") {
+        lastPongAt = Date.now();
+        callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
+      } else if (ctrl.type === "manifest") {
+        callbacks.onManifest(ctrl.files, ctrl.totalSize);
+      } else if (ctrl.type === "start-transfer") {
+        callbacks.onStatusChange("receiving");
+      } else if (ctrl.type === "file-start") {
+        currentFileMeta = {
+          index: ctrl.index,
+          name: ctrl.name,
+          size: ctrl.size,
+          mimeType: ctrl.mimeType,
+        };
+        currentFileLoaded = 0;
+        currentChunks = [];
+        currentWritable = null;
+        lastProgressEmitAt = 0;
+
+        if (saveTarget) {
+          const target = saveTarget;
+          writeChain = writeChain.then(async () => {
+            if (target.mode === "single-file" && target.fileHandle) {
+              currentWritable = await target.fileHandle.createWritable();
+            } else if (target.mode === "directory" && target.dirHandle) {
+              const fh = await target.dirHandle.getFileHandle(ctrl.name, {
+                create: true,
+              });
+              currentWritable = await fh.createWritable();
+            }
+          });
+        }
+        callbacks.onProgress(batchLoaded, ctrl.index, 0, false);
+      } else if (ctrl.type === "file-end") {
+        const finishedMeta = currentFileMeta;
+        const chunksCopy = currentChunks;
+        currentChunks = [];
+        sendCtrl({ type: "rx-ack", batchLoaded });
+
+        if (saveTarget) {
+          writeChain = writeChain.then(async () => {
+            if (currentWritable) {
+              await currentWritable.close();
+              currentWritable = null;
+            }
+            if (finishedMeta) {
+              callbacks.onProgress(
+                batchLoaded,
+                finishedMeta.index,
+                finishedMeta.size,
+                true
+              );
+            }
+          });
+        } else if (finishedMeta) {
+          const blob = new Blob(chunksCopy, {
+            type: finishedMeta.mimeType || "application/octet-stream",
+          });
+          triggerBlobSave(blob, finishedMeta.name);
+          callbacks.onProgress(
+            batchLoaded,
+            finishedMeta.index,
+            finishedMeta.size,
+            true
+          );
+        }
+      } else if (ctrl.type === "transfer-complete") {
+        writeChain = writeChain.then(() => {
+          transferCompleted = true;
+          stopHeartbeat();
+          callbacks.onStatusChange("completed");
+        });
+      } else if (ctrl.type === "peer-closing") {
+        handleSenderDrop();
+      }
+    } catch {
+      // Ignore malformed control payload
+    }
+  };
+
+  const wireDataChannel = (dc: RTCDataChannel) => {
+    dc.binaryType = "arraybuffer";
+    dataChannel = dc;
+
+    const handleOpen = () => {
+      if (destroyed || isChannelOpen) return;
+      isChannelOpen = true;
+      stopWatchdogs();
+      releaseSignaling();
+
+      lastPongAt = Date.now();
+      stopHeartbeat();
+      sendCtrl({ type: "hb-ping", ts: Date.now() });
+      heartbeatTimer = setInterval(() => {
+        if (destroyed || transferCompleted || dc.readyState !== "open") return;
+        if (Date.now() - lastPongAt > 6500) {
+          handleSenderDrop();
+          return;
+        }
+        sendCtrl({ type: "hb-ping", ts: Date.now() });
+      }, 2000);
+
+      callbacks.onStatusChange("connected");
+    };
+
+    if (dc.readyState === "open") {
+      handleOpen();
+    } else {
+      dc.onopen = handleOpen;
+    }
+
+    dc.onclose = () => {
+      if (!destroyed && dataChannel === dc) {
+        handleSenderDrop();
+      }
+    };
+
+    dc.onmessage = (event) => {
+      if (typeof event.data === "string") {
+        handleControlPayload(event.data);
+      } else if (event.data instanceof ArrayBuffer) {
+        const bytes = new Uint8Array(event.data);
+        const meta = currentFileMeta;
+        currentFileLoaded += bytes.byteLength;
+        batchLoaded += bytes.byteLength;
+
+        const loadedSnapshot = currentFileLoaded;
+        const batchSnapshot = batchLoaded;
+
+        if (saveTarget) {
+          writeChain = writeChain.then(async () => {
+            if (currentWritable) {
+              await currentWritable.write(bytes);
+            } else {
+              currentChunks.push(bytes);
+            }
+            const now = performance.now();
+            if (meta && now - lastProgressEmitAt >= 85) {
+              lastProgressEmitAt = now;
+              callbacks.onProgress(batchSnapshot, meta.index, loadedSnapshot, false);
+            }
+          });
+        } else {
+          currentChunks.push(bytes);
+          const now = performance.now();
+          if (meta && now - lastProgressEmitAt >= 85) {
+            lastProgressEmitAt = now;
+            callbacks.onProgress(batchSnapshot, meta.index, loadedSnapshot, false);
+          }
+        }
+
+        const nowAck = performance.now();
+        if (ctrlChannel?.readyState === "open" && nowAck - lastAckSentAt >= 100) {
+          lastAckSentAt = nowAck;
+          sendCtrl({ type: "rx-ack", batchLoaded: batchSnapshot });
+        }
+      }
+    };
   };
 
   ch.on("broadcast", { event: "signal" }, async ({ payload }) => {
-    if (destroyed) return;
+    if (destroyed || channel !== ch) return;
     const msg = payload as SignalMessage;
 
+    if (msg.kind === "sender-ready" && !offerReceived && !isChannelOpen) {
+      sendSignal({ kind: "join", peerId: myPeerId });
+      return;
+    }
+
     if (msg.kind === "busy" && msg.targetPeerId === myPeerId) {
+      stopWatchdogs();
       releaseSignaling();
       callbacks.onStatusChange(
         "error",
@@ -566,178 +1152,86 @@ export function createP2PReceiverSession(
     }
 
     if (msg.kind === "offer" && msg.targetPeerId === myPeerId) {
+      const isIceRestartOffer = Boolean(pc && pc.remoteDescription && offerReceived);
       offerReceived = true;
       stopJoinRetries();
 
-      const conn = new RTCPeerConnection(RTC_CONFIG);
-      pc = conn;
+      let conn: RTCPeerConnection;
+      if (isIceRestartOffer && pc) {
+        conn = pc;
+      } else {
+        closeCurrentPeer();
+        pendingIce = [];
+        conn = new RTCPeerConnection(getRtcConfig());
+        pc = conn;
+        armConnectWatchdogs();
 
-      conn.onicecandidate = (e) => {
-        if (e.candidate) {
-          sendSignal({
-            kind: "ice",
-            peerId: myPeerId,
-            candidate: e.candidate.toJSON(),
-          });
-        }
-      };
-
-      conn.onconnectionstatechange = () => {
-        if (
-          conn.connectionState === "disconnected" ||
-          conn.connectionState === "failed" ||
-          conn.connectionState === "closed"
-        ) {
-          handleSenderDrop();
-        }
-      };
-
-      conn.ondatachannel = (ev) => {
-        const dc = ev.channel;
-        dc.binaryType = "arraybuffer";
-        dataChannel = dc;
-
-        dc.onopen = () => {
-          if (destroyed) return;
-          // Immediately free Supabase Realtime once P2P channel opens
-          releaseSignaling();
-
-          lastPongAt = Date.now();
-          stopHeartbeat();
-          dc.send(JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage));
-          heartbeatTimer = setInterval(() => {
-            if (destroyed || transferCompleted || dc.readyState !== "open") return;
-            if (Date.now() - lastPongAt > 6000) {
-              handleSenderDrop();
-              return;
-            }
-            try {
-              dc.send(
-                JSON.stringify({ type: "hb-ping", ts: Date.now() } satisfies ControlMessage)
-              );
-            } catch {
-              handleSenderDrop();
-            }
-          }, 2000);
-
-          callbacks.onStatusChange("connected");
-        };
-
-        dc.onclose = () => {
-          handleSenderDrop();
-        };
-
-        dc.onmessage = (event) => {
-          if (typeof event.data === "string") {
-            try {
-              const ctrl = JSON.parse(event.data) as ControlMessage;
-
-              if (ctrl.type === "hb-ping" && dc.readyState === "open") {
-                lastPongAt = Date.now();
-                dc.send(
-                  JSON.stringify({ type: "hb-pong", ts: ctrl.ts } satisfies ControlMessage)
-                );
-              } else if (ctrl.type === "hb-pong") {
-                lastPongAt = Date.now();
-                callbacks.onHeartbeat?.(Math.max(1, Date.now() - ctrl.ts));
-              } else if (ctrl.type === "manifest") {
-                callbacks.onManifest(ctrl.files, ctrl.totalSize);
-              } else if (ctrl.type === "start-transfer") {
-                callbacks.onStatusChange("receiving");
-              } else if (ctrl.type === "file-start") {
-                currentFileMeta = {
-                  index: ctrl.index,
-                  name: ctrl.name,
-                  size: ctrl.size,
-                  mimeType: ctrl.mimeType,
-                };
-                currentFileLoaded = 0;
-                currentChunks = [];
-                currentWritable = null;
-
-                writeChain = writeChain.then(async () => {
-                  if (!saveTarget) return;
-                  if (saveTarget.mode === "single-file" && saveTarget.fileHandle) {
-                    currentWritable = await saveTarget.fileHandle.createWritable();
-                  } else if (saveTarget.mode === "directory" && saveTarget.dirHandle) {
-                    const fh = await saveTarget.dirHandle.getFileHandle(ctrl.name, {
-                      create: true,
-                    });
-                    currentWritable = await fh.createWritable();
-                  }
-                });
-              } else if (ctrl.type === "file-end") {
-                const finishedMeta = currentFileMeta;
-                const chunksCopy = currentChunks;
-                currentChunks = [];
-
-                writeChain = writeChain.then(async () => {
-                  if (currentWritable) {
-                    await currentWritable.close();
-                    currentWritable = null;
-                  } else if (finishedMeta) {
-                    const blob = new Blob(chunksCopy, {
-                      type: finishedMeta.mimeType || "application/octet-stream",
-                    });
-                    triggerBlobSave(blob, finishedMeta.name);
-                  }
-                  if (finishedMeta) {
-                    callbacks.onProgress(
-                      batchLoaded,
-                      finishedMeta.index,
-                      finishedMeta.size,
-                      true
-                    );
-                  }
-                });
-              } else if (ctrl.type === "transfer-complete") {
-                writeChain = writeChain.then(() => {
-                  transferCompleted = true;
-                  stopHeartbeat();
-                  callbacks.onStatusChange("completed");
-                });
-              } else if (ctrl.type === "peer-closing") {
-                handleSenderDrop();
-              }
-            } catch {
-              // Ignore malformed control payload
-            }
-          } else if (event.data instanceof ArrayBuffer) {
-            const bytes = new Uint8Array(event.data);
-            const meta = currentFileMeta;
-            currentFileLoaded += bytes.byteLength;
-            batchLoaded += bytes.byteLength;
-
-            const loadedSnapshot = currentFileLoaded;
-            const batchSnapshot = batchLoaded;
-
-            writeChain = writeChain.then(async () => {
-              if (currentWritable) {
-                await currentWritable.write(bytes);
-              } else {
-                currentChunks.push(bytes);
-              }
-              if (meta) {
-                callbacks.onProgress(batchSnapshot, meta.index, loadedSnapshot, false);
-              }
+        conn.onicecandidate = (e) => {
+          if (destroyed || pc !== conn) return;
+          if (e.candidate) {
+            sendSignal({
+              kind: "ice",
+              peerId: myPeerId,
+              candidate: e.candidate.toJSON(),
             });
           }
         };
-      };
 
-      await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      const answer = await conn.createAnswer();
-      await conn.setLocalDescription(answer);
-      sendSignal({
-        kind: "answer",
-        peerId: myPeerId,
-        sdp: answer,
-      });
+        conn.oniceconnectionstatechange = () => {
+          if (destroyed || pc !== conn) return;
+          if (conn.iceConnectionState === "failed") {
+            if (!isChannelOpen && channel) {
+              sendSignal({ kind: "ice-restart", peerId: myPeerId });
+            } else {
+              handleSenderDrop();
+            }
+          }
+        };
 
-      for (const cand of pendingIce) {
-        await conn.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        conn.onconnectionstatechange = () => {
+          if (destroyed || pc !== conn) return;
+          if (conn.connectionState === "failed" || conn.connectionState === "closed") {
+            handleSenderDrop();
+          } else if (conn.connectionState === "disconnected" && isChannelOpen) {
+            handleSenderDrop();
+          }
+        };
+
+        conn.ondatachannel = (ev) => {
+          if (destroyed || pc !== conn) return;
+          if (ev.channel.label === "fsync-ctrl") {
+            const cc = ev.channel;
+            ctrlChannel = cc;
+            cc.onmessage = (event) => {
+              if (typeof event.data === "string") handleControlPayload(event.data);
+            };
+          } else {
+            wireDataChannel(ev.channel);
+          }
+        };
       }
-      pendingIce = [];
+
+      try {
+        await conn.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        if (destroyed || pc !== conn) return;
+        const answer = await conn.createAnswer();
+        if (destroyed || pc !== conn) return;
+        await conn.setLocalDescription(answer);
+        if (destroyed || pc !== conn) return;
+        sendSignal({
+          kind: "answer",
+          peerId: myPeerId,
+          sdp: answer,
+        });
+
+        const queued = pendingIce;
+        pendingIce = [];
+        for (const cand of queued) {
+          await conn.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+        }
+      } catch {
+        // Ignore superseded SDP race
+      }
     } else if (
       msg.kind === "ice" &&
       msg.targetPeerId === myPeerId &&
@@ -751,14 +1245,27 @@ export function createP2PReceiverSession(
     }
   });
 
+  subscribeWatchdog = setTimeout(() => {
+    if (destroyed || offerReceived || isChannelOpen) return;
+    stopJoinRetries();
+    releaseSignaling();
+    callbacks.onStatusChange(
+      "error",
+      "Could not reach live signaling channel. Check internet and tap Retry."
+    );
+  }, 11_000);
+
   ch.subscribe((status) => {
-    if (status === "SUBSCRIBED" && !destroyed) {
+    if (destroyed || channel !== ch) return;
+    if (status === "SUBSCRIBED") {
       sendSignal({ kind: "join", peerId: myPeerId });
       let attempts = 0;
+      stopJoinRetries();
       joinTimer = setInterval(() => {
-        if (destroyed || offerReceived || attempts >= 6) {
+        if (destroyed || offerReceived || isChannelOpen || attempts >= 9) {
           stopJoinRetries();
-          if (!offerReceived && !destroyed) {
+          if (!offerReceived && !isChannelOpen && !destroyed) {
+            stopWatchdogs();
             callbacks.onStatusChange(
               "peer-offline",
               "Uploader is offline or unreachable"
@@ -768,7 +1275,15 @@ export function createP2PReceiverSession(
         }
         attempts++;
         sendSignal({ kind: "join", peerId: myPeerId });
-      }, 1500);
+      }, 950);
+    } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+      stopWatchdogs();
+      stopJoinRetries();
+      releaseSignaling();
+      callbacks.onStatusChange(
+        "error",
+        "Signaling service unavailable. Check connection and tap Retry."
+      );
     }
   });
 
@@ -778,46 +1293,17 @@ export function createP2PReceiverSession(
     },
 
     notifyClosing() {
-      if (dataChannel && dataChannel.readyState === "open") {
-        try {
-          dataChannel.send(
-            JSON.stringify({ type: "peer-closing" } satisfies ControlMessage)
-          );
-        } catch {
-          // Ignore
-        }
-      }
+      sendCtrl({ type: "peer-closing" });
     },
 
     destroy() {
       destroyed = true;
       stopHeartbeat();
-      if (dataChannel && dataChannel.readyState === "open") {
-        try {
-          dataChannel.send(
-            JSON.stringify({ type: "peer-closing" } satisfies ControlMessage)
-          );
-        } catch {
-          // Ignore
-        }
-      }
+      stopWatchdogs();
+      stopJoinRetries();
+      sendCtrl({ type: "peer-closing" });
       releaseSignaling();
-      if (dataChannel) {
-        try {
-          dataChannel.close();
-        } catch {
-          // Ignore
-        }
-        dataChannel = null;
-      }
-      if (pc) {
-        try {
-          pc.close();
-        } catch {
-          // Ignore
-        }
-        pc = null;
-      }
+      closeCurrentPeer();
     },
   };
 }

@@ -22,6 +22,7 @@ interface RemoteFileEntry {
   fileName: string;
   fileSize: number;
   mimeType: string;
+  downloadUrl?: string;
 }
 
 interface FoundTransfer {
@@ -324,43 +325,70 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
     });
 
     try {
-      const res = await fetch("/api/transfers/download", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: found.code }),
-      });
+      const hasPreSigned =
+        found.files.length > 0 && found.files.every((f) => Boolean(f.downloadUrl));
 
-      const data = await res.json();
-      if (!res.ok) {
-        if (res.status === 410 || res.status === 404) {
-          setFound(null);
-          setCodeError("Invalid / Expired Code");
-          return;
+      let downloadList: Array<RemoteFileEntry & { downloadUrl: string }>;
+
+      if (hasPreSigned) {
+        downloadList = found.files as Array<RemoteFileEntry & { downloadUrl: string }>;
+        // Increment download count asynchronously without blocking stream start
+        void fetch("/api/transfers/download", {
+          method: "POST",
+          keepalive: true,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: found.code, trackOnly: true }),
+        })
+          .then(async (r) => {
+            if (!r.ok) return;
+            const meta = (await r.json()) as { downloadCount?: number };
+            if (typeof meta.downloadCount === "number") {
+              setFound((prev) =>
+                prev ? { ...prev, downloadCount: meta.downloadCount! } : prev
+              );
+            }
+          })
+          .catch(() => {});
+      } else {
+        const res = await fetch("/api/transfers/download", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: found.code }),
+        });
+
+        const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 410 || res.status === 404) {
+            setFound(null);
+            setCodeError("Invalid / Expired Code");
+            return;
+          }
+          throw new Error(data.error || "Could not start download.");
         }
-        throw new Error(data.error || "Could not start download.");
+
+        setFound((prev) =>
+          prev ? { ...prev, downloadCount: data.downloadCount } : prev
+        );
+
+        downloadList = (
+          Array.isArray(data.files) && data.files.length > 0
+            ? data.files
+            : [
+                {
+                  index: 0,
+                  fileName: data.fileName,
+                  fileSize: data.fileSize,
+                  mimeType: found.mimeType,
+                  downloadUrl: data.downloadUrl,
+                },
+              ]
+        ) as Array<RemoteFileEntry & { downloadUrl: string }>;
       }
-
-      setFound((prev) =>
-        prev ? { ...prev, downloadCount: data.downloadCount } : prev
-      );
-
-      const downloadList = (
-        Array.isArray(data.files) && data.files.length > 0
-          ? data.files
-          : [
-              {
-                index: 0,
-                fileName: data.fileName,
-                fileSize: data.fileSize,
-                mimeType: found.mimeType,
-                downloadUrl: data.downloadUrl,
-              },
-            ]
-      ) as Array<RemoteFileEntry & { downloadUrl: string }>;
 
       const totalBatchBytes = downloadList.reduce((sum, f) => sum + f.fileSize, 0);
       const tracker = createSpeedTracker(totalBatchBytes);
       let completedBytes = 0;
+      let lastStatsEmit = 0;
 
       // Download files one by one sequentially under the same 4-digit code
       for (let i = 0; i < downloadList.length; i++) {
@@ -370,18 +398,60 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
           prev.map((st, idx) => (idx === i ? "downloading" : st))
         );
 
-        await downloadSingleFileStreamed(
-          item.downloadUrl,
-          item.fileName,
-          item.fileSize,
-          item.mimeType,
-          (fileLoaded) => {
-            const batchLoaded = completedBytes + fileLoaded;
-            const isFinal =
-              i === downloadList.length - 1 && fileLoaded >= item.fileSize;
-            setDownloadStats(tracker.sample(batchLoaded, isFinal));
+        let streamUrl = item.downloadUrl;
+        try {
+          await downloadSingleFileStreamed(
+            streamUrl,
+            item.fileName,
+            item.fileSize,
+            item.mimeType,
+            (fileLoaded) => {
+              const batchLoaded = completedBytes + fileLoaded;
+              const isFinal =
+                i === downloadList.length - 1 && fileLoaded >= item.fileSize;
+              const now = performance.now();
+              if (!isFinal && now - lastStatsEmit < 65) return;
+              lastStatsEmit = now;
+              setDownloadStats(tracker.sample(batchLoaded, isFinal));
+            }
+          );
+        } catch {
+          // If pre-signed URL expired while unlocked, refresh signed links seamlessly once
+          if (hasPreSigned) {
+            const refreshRes = await fetch("/api/transfers/download", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ code: found.code }),
+            });
+            const refreshData = await refreshRes.json();
+            if (!refreshRes.ok) {
+              if (refreshRes.status === 410 || refreshRes.status === 404) {
+                setFound(null);
+                setCodeError("Invalid / Expired Code");
+                return;
+              }
+              throw new Error(refreshData.error || "Could not start download.");
+            }
+            const refreshedFiles = refreshData.files as Array<
+              RemoteFileEntry & { downloadUrl: string }
+            >;
+            streamUrl = refreshedFiles[i]?.downloadUrl ?? refreshData.downloadUrl;
+            await downloadSingleFileStreamed(
+              streamUrl,
+              item.fileName,
+              item.fileSize,
+              item.mimeType,
+              (fileLoaded) => {
+                const batchLoaded = completedBytes + fileLoaded;
+                const isFinal =
+                  i === downloadList.length - 1 && fileLoaded >= item.fileSize;
+                setDownloadStats(tracker.sample(batchLoaded, isFinal));
+              }
+            );
+          } else {
+            throw new Error(`Could not download "${item.fileName}".`);
           }
-        );
+        }
 
         completedBytes += item.fileSize;
         setDownloadStatuses((prev) =>
@@ -389,10 +459,11 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
         );
 
         if (i < downloadList.length - 1) {
-          await new Promise((r) => setTimeout(r, 180));
+          await new Promise((r) => setTimeout(r, 150));
         }
       }
 
+      setDownloadStats(tracker.sample(totalBatchBytes, true));
       setDownloadDone(true);
     } catch (err) {
       setDownloadStats(null);
@@ -420,9 +491,11 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
     const headerTitle = isMulti ? `${found.files.length} files unlocked` : found.fileName;
     const downloadLabel = downloadDone
       ? "Download complete!"
-      : isMulti
-        ? `Downloading ${currentDownloadIdx + 1}/${found.files.length}...`
-        : "Downloading file...";
+      : downloadStats && downloadStats.loadedBytes === 0
+        ? "Starting download stream..."
+        : isMulti
+          ? `Downloading ${currentDownloadIdx + 1}/${found.files.length}...`
+          : "Downloading file...";
 
     return (
       <div className="smooth-stage-enter flex flex-col relative">
