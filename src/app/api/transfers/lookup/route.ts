@@ -3,7 +3,7 @@ import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, deleteTransferRecord } from "@/lib/cleanup";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
-import { parseTransferFiles } from "@/lib/transfer-manifest";
+import { isP2PTransferRow, parseTransferFiles } from "@/lib/transfer-manifest";
 
 interface LookupBody {
   code?: unknown;
@@ -65,9 +65,18 @@ export async function POST(request: Request) {
       await cleanupExpiredTransfers(supabase).catch(() => {});
     });
 
+    if (isP2PTransferRow(data)) {
+      return NextResponse.json({
+        mode: "p2p",
+        code: data.code,
+        expiresAt: data.expires_at,
+      });
+    }
+
     const parsedFiles = parseTransferFiles(data);
 
     return NextResponse.json({
+      mode: "cloud",
       code: data.code,
       fileName: data.file_name,
       fileSize: data.file_size,

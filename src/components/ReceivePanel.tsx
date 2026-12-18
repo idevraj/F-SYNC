@@ -93,7 +93,11 @@ async function downloadSingleFileStreamed(
   }
 }
 
-export function ReceivePanel() {
+interface ReceivePanelProps {
+  onSwitchToLarge?: () => void;
+}
+
+export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
   const [digits, setDigits] = useState<string[]>(["", "", "", ""]);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lookupAbortRef = useRef<AbortController | null>(null);
@@ -106,6 +110,7 @@ export function ReceivePanel() {
   const [downloadStats, setDownloadStats] = useState<TransferStats | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
+  const [wrongTierHint, setWrongTierHint] = useState(false);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [found, setFound] = useState<FoundTransfer | null>(null);
 
@@ -125,6 +130,7 @@ export function ReceivePanel() {
     setLoading(true);
     setError(null);
     setCodeError(null);
+    setWrongTierHint(false);
     setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
@@ -146,6 +152,13 @@ export function ReceivePanel() {
           return;
         }
         throw new Error(data.error || "Transfer unavailable.");
+      }
+
+      if (data.mode === "p2p") {
+        setFound(null);
+        setWrongTierHint(true);
+        setCodeError("Large File P2P Code");
+        return;
       }
 
       const normalized = data as FoundTransfer;
@@ -175,6 +188,7 @@ export function ReceivePanel() {
 
   const retryFromCodeError = useCallback((initialDigit = "") => {
     setCodeError(null);
+    setWrongTierHint(false);
     setError(null);
     setPasteNotice(null);
     if (initialDigit) {
@@ -248,6 +262,7 @@ export function ReceivePanel() {
     const clean = raw.replace(/\D/g, "");
     setError(null);
     setCodeError(null);
+    setWrongTierHint(false);
     setPasteNotice(null);
 
     if (!clean) {
@@ -391,6 +406,7 @@ export function ReceivePanel() {
     setFound(null);
     setError(null);
     setCodeError(null);
+    setWrongTierHint(false);
     setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
@@ -644,7 +660,13 @@ export function ReceivePanel() {
         {codeError && (
           <button
             type="button"
-            onClick={() => retryFromCodeError()}
+            onClick={() => {
+              if (wrongTierHint && onSwitchToLarge) {
+                onSwitchToLarge();
+                return;
+              }
+              retryFromCodeError();
+            }}
             className="invalid-code-pop absolute inset-0 mx-auto my-auto flex flex-col items-center justify-center gap-1 rounded-2xl border border-rose-400/55 bg-rose-950/90 px-5 py-3 text-center shadow-2xl shadow-rose-950/50 transition-colors hover:bg-rose-950 active:scale-[0.98]"
           >
             <span className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-extrabold tracking-wide text-rose-100">
@@ -652,7 +674,7 @@ export function ReceivePanel() {
               <span>{codeError}</span>
             </span>
             <span className="text-[11px] font-semibold tracking-wider text-rose-200/75 uppercase">
-              Tap or type to retry
+              {wrongTierHint ? "Tap to switch to Large Files" : "Tap or type to retry"}
             </span>
           </button>
         )}

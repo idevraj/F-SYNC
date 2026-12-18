@@ -1,5 +1,6 @@
 export const MAX_FILES_PER_TRANSFER = 20;
 const MANIFEST_PREFIX = "manifest:";
+export const P2P_PREFIX = "p2p:";
 
 export interface ManifestFileEntry {
   name: string;
@@ -15,6 +16,13 @@ export interface TransferRowLike {
   storage_path: string;
 }
 
+export function isP2PTransferRow(row: Pick<TransferRowLike, "mime_type" | "storage_path">): boolean {
+  return (
+    row.mime_type === "application/x-fsync-p2p" ||
+    row.storage_path.startsWith(P2P_PREFIX)
+  );
+}
+
 export function serializeTransferStorage(entries: ManifestFileEntry[]): string {
   if (entries.length === 1) {
     return entries[0].storagePath;
@@ -23,7 +31,7 @@ export function serializeTransferStorage(entries: ManifestFileEntry[]): string {
 }
 
 export function extractStoragePaths(storagePathField: string): string[] {
-  if (!storagePathField) return [];
+  if (!storagePathField || storagePathField.startsWith(P2P_PREFIX)) return [];
   if (!storagePathField.startsWith(MANIFEST_PREFIX)) {
     return [storagePathField];
   }

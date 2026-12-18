@@ -18,6 +18,7 @@ interface RawFileInput {
 }
 
 interface InitBody extends RawFileInput {
+  mode?: unknown;
   files?: unknown;
 }
 
@@ -75,6 +76,7 @@ export async function POST(request: Request) {
     }
 
     const body = (await request.json().catch(() => null)) as InitBody | null;
+    const isP2P = body?.mode === "p2p";
     const files = parseInputFiles(body);
 
     if (!files || files.length === 0) {
@@ -99,7 +101,7 @@ export async function POST(request: Request) {
       totalSize += f.fileSize;
     }
 
-    if (totalSize > MAX_FILE_SIZE_BYTES) {
+    if (!isP2P && totalSize > MAX_FILE_SIZE_BYTES) {
       return NextResponse.json(
         { error: `Total size exceeds the ${formatBytes(MAX_FILE_SIZE_BYTES)} free-tier limit.` },
         { status: 413 }
@@ -122,11 +124,13 @@ export async function POST(request: Request) {
       entries.length === 1
         ? entries[0].name
         : `${entries.length} files (${entries[0].name})`;
-    const summaryMime =
-      entries.length === 1 ? entries[0].mimeType : "application/x-fsync-bundle";
-    const storageField = serializeTransferStorage(entries);
 
-    const insertRow = async () => {
+    const insertRow = async (
+      fileSizeValue: number,
+      mimeTypeValue: string,
+      storagePathValue: string,
+      uploadedFlag: boolean
+    ) => {
       let cleanedOnCollision = false;
       for (let attempt = 0; attempt < 25; attempt++) {
         const code = generateFourDigitCode();
@@ -135,11 +139,11 @@ export async function POST(request: Request) {
           .insert({
             code,
             file_name: summaryName,
-            file_size: totalSize,
-            mime_type: summaryMime,
-            storage_path: storageField,
+            file_size: fileSizeValue,
+            mime_type: mimeTypeValue,
+            storage_path: storagePathValue,
             delete_token: deleteToken,
-            uploaded: false,
+            uploaded: uploadedFlag,
             expires_at: expiresAt,
           })
           .select("id, code, expires_at")
@@ -161,8 +165,41 @@ export async function POST(request: Request) {
       return null;
     };
 
+    if (isP2P) {
+      // Reserve 4-digit PIN only (1 byte placeholder satisfies DB check without touching Storage)
+      const inserted = await insertRow(
+        1,
+        "application/x-fsync-p2p",
+        `p2p:${batchId}`,
+        true
+      );
+
+      if (!inserted) {
+        return NextResponse.json(
+          { error: "All 4-digit transfer slots are temporarily busy. Please retry in a moment." },
+          { status: 503 }
+        );
+      }
+
+      after(async () => {
+        await cleanupExpiredTransfers(supabase).catch(() => {});
+      });
+
+      return NextResponse.json({
+        id: inserted.id,
+        code: inserted.code,
+        mode: "p2p",
+        deleteToken,
+        expiresAt: inserted.expires_at,
+      });
+    }
+
+    const summaryMime =
+      entries.length === 1 ? entries[0].mimeType : "application/x-fsync-bundle";
+    const storageField = serializeTransferStorage(entries);
+
     const [inserted, signedResults] = await Promise.all([
-      insertRow(),
+      insertRow(totalSize, summaryMime, storageField, false),
       Promise.all(
         entries.map((entry) =>
           supabase.storage.from(STORAGE_BUCKET).createSignedUploadUrl(entry.storagePath)
@@ -202,6 +239,7 @@ export async function POST(request: Request) {
     return NextResponse.json({
       id: inserted.id,
       code: inserted.code,
+      mode: "cloud",
       signedUrl: signedFiles[0].signedUrl,
       token: signedFiles[0].token,
       path: signedFiles[0].path,
