@@ -17,10 +17,18 @@ body {
   color: #f8fafc;
   font-family: var(--font-sans);
   overflow-x: hidden;
+  overflow-y: auto;
   scroll-behavior: smooth;
   overscroll-behavior-y: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
 }
 
 button,
@@ -156,6 +164,60 @@ input,
 
 .pin-error-shake {
   animation: pinErrorShake 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes splitLeftOut {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0.12;
+    transform: translate3d(-24px, 0, 0) scale(0.84) rotateY(-18deg);
+  }
+}
+
+@keyframes splitRightOut {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0.12;
+    transform: translate3d(24px, 0, 0) scale(0.84) rotateY(18deg);
+  }
+}
+
+@keyframes invalidCodePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.82);
+    filter: blur(4px);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.04);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+  }
+}
+
+.pin-split-left {
+  animation: splitLeftOut 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pin-split-right {
+  animation: splitRightOut 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.invalid-code-pop {
+  animation:
+    invalidCodePop 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    pinErrorShake 380ms 120ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
 @keyframes reelSpinUp {

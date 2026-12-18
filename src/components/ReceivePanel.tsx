@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   ArrowDownToLine,
   CheckCircle2,
+  ClipboardPaste,
   File as FileIcon,
   KeyRound,
   Loader2,
@@ -73,7 +75,6 @@ async function downloadFileWithProgress(
     triggerBlobDownload(objectUrl, fileName);
     setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
   } catch (err) {
-    // Fallback to native browser download only if stream never started (e.g. strict CORS proxy)
     if (!receivedAnyChunk) {
       triggerBlobDownload(signedUrl, fileName);
       return;
@@ -92,8 +93,15 @@ export function ReceivePanel() {
   const [downloadDone, setDownloadDone] = useState(false);
   const [downloadStats, setDownloadStats] = useState<TransferStats | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [errorShakeKey, setErrorShakeKey] = useState(0);
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const [found, setFound] = useState<FoundTransfer | null>(null);
+
+  const warmConnection = useCallback(() => {
+    if (warmedRef.current) return;
+    warmedRef.current = true;
+    void fetch("/api/warmup").catch(() => {});
+  }, []);
 
   const lookupCode = useCallback(async (fullCode: string) => {
     if (!/^\d{4}$/.test(fullCode)) return;
@@ -104,6 +112,8 @@ export function ReceivePanel() {
 
     setLoading(true);
     setError(null);
+    setCodeError(null);
+    setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
 
@@ -118,8 +128,11 @@ export function ReceivePanel() {
       const data = await res.json();
       if (!res.ok) {
         setFound(null);
-        setErrorShakeKey((k) => k + 1);
-        throw new Error(data.error || "Invalid or expired 4-digit code.");
+        if (res.status === 404 || res.status === 410 || res.status === 400) {
+          setCodeError(data.error || "Invalid / Expired Code");
+          return;
+        }
+        throw new Error(data.error || "Transfer unavailable.");
       }
 
       setFound(data as FoundTransfer);
@@ -135,16 +148,86 @@ export function ReceivePanel() {
     }
   }, []);
 
-  const warmConnection = useCallback(() => {
-    if (warmedRef.current) return;
-    warmedRef.current = true;
-    void fetch("/api/warmup").catch(() => {});
-  }, []);
+  const retryFromCodeError = useCallback(
+    (initialDigit = "") => {
+      setCodeError(null);
+      setError(null);
+      setPasteNotice(null);
+      if (initialDigit) {
+        setDigits([initialDigit, "", "", ""]);
+        requestAnimationFrame(() => inputRefs.current[1]?.focus());
+      } else {
+        setDigits(["", "", "", ""]);
+        requestAnimationFrame(() => inputRefs.current[0]?.focus());
+      }
+    },
+    []
+  );
+
+  // Allow instant typing while the split-back Invalid / Expired Code overlay is shown
+  useEffect(() => {
+    if (!codeError || found) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^\d$/.test(e.key)) {
+        e.preventDefault();
+        retryFromCodeError(e.key);
+      } else if (e.key === "Backspace" || e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        retryFromCodeError();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [codeError, found, retryFromCodeError]);
+
+  const applyPastedText = useCallback(
+    (rawText: string) => {
+      const cleaned = rawText.replace(/\D/g, "").slice(0, 4);
+      if (!cleaned) {
+        setPasteNotice("No 4-digit code found in clipboard.");
+        setTimeout(() => setPasteNotice(null), 2200);
+        inputRefs.current[0]?.focus();
+        return;
+      }
+      const next = ["", "", "", ""];
+      cleaned.split("").forEach((ch, idx) => {
+        next[idx] = ch;
+      });
+      setDigits(next);
+      setError(null);
+      setCodeError(null);
+      setPasteNotice(null);
+      if (cleaned.length === 4) {
+        inputRefs.current[3]?.focus();
+        void lookupCode(cleaned);
+      } else {
+        inputRefs.current[cleaned.length]?.focus();
+      }
+    },
+    [lookupCode]
+  );
+
+  const handlePasteButtonClick = async () => {
+    warmConnection();
+    setCodeError(null);
+    setError(null);
+    try {
+      const text = await navigator.clipboard.readText();
+      applyPastedText(text);
+    } catch {
+      setPasteNotice("Press Ctrl+V or long-press box 1 to paste.");
+      setTimeout(() => setPasteNotice(null), 2600);
+      inputRefs.current[0]?.focus();
+    }
+  };
 
   const handleDigitChange = (index: number, raw: string) => {
     warmConnection();
     const clean = raw.replace(/\D/g, "");
     setError(null);
+    setCodeError(null);
+    setPasteNotice(null);
 
     if (!clean) {
       const next = [...digits];
@@ -154,17 +237,7 @@ export function ReceivePanel() {
     }
 
     if (clean.length > 1) {
-      const chars = clean.slice(0, 4).split("");
-      const next = ["", "", "", ""];
-      chars.forEach((ch, idx) => {
-        next[idx] = ch;
-      });
-      setDigits(next);
-      const focusIdx = Math.min(3, chars.length - 1);
-      inputRefs.current[focusIdx]?.focus();
-      if (chars.length === 4) {
-        void lookupCode(next.join(""));
-      }
+      applyPastedText(clean);
       return;
     }
 
@@ -194,21 +267,10 @@ export function ReceivePanel() {
   };
 
   const handlePaste = (event: React.ClipboardEvent<HTMLInputElement>) => {
-    const pasted = event.clipboardData.getData("text").replace(/\D/g, "").slice(0, 4);
+    const pasted = event.clipboardData.getData("text");
     if (!pasted) return;
     event.preventDefault();
-    const next = ["", "", "", ""];
-    pasted.split("").forEach((ch, idx) => {
-      next[idx] = ch;
-    });
-    setDigits(next);
-    setError(null);
-    if (pasted.length === 4) {
-      inputRefs.current[3]?.focus();
-      void lookupCode(pasted);
-    } else {
-      inputRefs.current[pasted.length]?.focus();
-    }
+    applyPastedText(pasted);
   };
 
   const handleDownload = async () => {
@@ -234,6 +296,8 @@ export function ReceivePanel() {
       if (!res.ok) {
         if (res.status === 410 || res.status === 404) {
           setFound(null);
+          setCodeError("Invalid / Expired Code");
+          return;
         }
         throw new Error(data.error || "Could not start download.");
       }
@@ -261,6 +325,8 @@ export function ReceivePanel() {
   const resetReceive = () => {
     setFound(null);
     setError(null);
+    setCodeError(null);
+    setPasteNotice(null);
     setDownloadStats(null);
     setDownloadDone(false);
     setDigits(["", "", "", ""]);
@@ -278,20 +344,17 @@ export function ReceivePanel() {
 
         {/* Bold Code-Matched Unlock Pop Container */}
         <div key={found.code} className="relative">
-          {/* Expanding shockwave halo on code match */}
           <div
             aria-hidden="true"
             className="unlock-ring-burst pointer-events-none absolute -inset-1 rounded-[1.75rem] border-2 border-cyan-300/75 shadow-[0_0_40px_rgba(34,211,238,0.45)]"
           />
 
           <div className="vault-unlock-pop glass-subcard relative overflow-hidden rounded-3xl p-4 sm:p-6 space-y-4 border-cyan-300/35">
-            {/* Specular light sweep across the unlocked card */}
             <div
               aria-hidden="true"
               className="unlock-sweep pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-cyan-200/25 to-transparent"
             />
 
-            {/* Match Celebration Banner */}
             <div className="relative z-10 flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-400/25 to-emerald-400/25 border border-cyan-300/40 px-3 py-1 text-[11px] font-extrabold tracking-[0.16em] text-cyan-100 uppercase">
                 <Sparkles className="h-3.5 w-3.5 text-cyan-200" />
@@ -343,7 +406,7 @@ export function ReceivePanel() {
                 onExpire={() => {
                   setFound(null);
                   setDownloadStats(null);
-                  setError("This 10-minute transfer expired and was automatically deleted.");
+                  setCodeError("Invalid / Expired Code");
                 }}
               />
 
@@ -355,7 +418,6 @@ export function ReceivePanel() {
           </div>
         </div>
 
-        {/* Real-Time Download Bar with Speed & Remaining File Size */}
         {downloadStats && (
           <TransferProgressBar
             label={downloadDone ? "Download complete!" : "Downloading file..."}
@@ -391,7 +453,7 @@ export function ReceivePanel() {
   const codeComplete = digits.every((d) => d !== "");
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {error && (
         <div className="rounded-2xl border border-rose-400/35 bg-rose-500/15 px-4 py-3 text-xs sm:text-sm font-medium text-rose-100">
           {error}
@@ -404,44 +466,84 @@ export function ReceivePanel() {
         </p>
       </div>
 
-      <div
-        key={`pin-row-${errorShakeKey}`}
-        className={`flex items-center justify-center gap-2.5 sm:gap-4 ${
-          errorShakeKey > 0 && error ? "pin-error-shake" : ""
-        }`}
-      >
-        {digits.map((digit, idx) => (
-          <input
-            key={idx}
-            ref={(el) => {
-              inputRefs.current[idx] = el;
-            }}
-            type="text"
-            inputMode="numeric"
-            autoComplete={idx === 0 ? "one-time-code" : "off"}
-            pattern="[0-9]*"
-            maxLength={4}
-            value={digit}
-            onFocus={warmConnection}
-            onChange={(e) => handleDigitChange(idx, e.target.value)}
-            onKeyDown={(e) => handleKeyDown(idx, e)}
-            onPaste={handlePaste}
-            aria-label={`Code digit ${idx + 1}`}
-            placeholder="•"
-            className={`glass-digit h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] rounded-2xl text-center font-mono text-3xl sm:text-5xl font-extrabold text-white placeholder:text-white/20 outline-none transition focus:border-cyan-300/80 focus:ring-2 focus:ring-cyan-300/30 ${
-              loading
-                ? "border-cyan-300/60 ring-2 ring-cyan-300/30 animate-pulse"
-                : error
-                  ? "border-rose-400/70 ring-2 ring-rose-400/30"
-                  : ""
-            }`}
-          />
-        ))}
+      {/* Code Entry Zone — splits back to center Invalid / Expired Code on mismatch */}
+      <div className="relative min-h-[4rem] sm:min-h-[6rem] flex items-center justify-center [perspective:900px]">
+        <div
+          className={`w-full flex items-center justify-center gap-2.5 sm:gap-4 ${
+            codeError ? "pointer-events-none select-none" : ""
+          }`}
+        >
+          {digits.map((digit, idx) => {
+            const splitClass = codeError
+              ? idx < 2
+                ? "pin-split-left"
+                : "pin-split-right"
+              : "";
+
+            return (
+              <input
+                key={idx}
+                ref={(el) => {
+                  inputRefs.current[idx] = el;
+                }}
+                type="text"
+                inputMode="numeric"
+                autoComplete={idx === 0 ? "one-time-code" : "off"}
+                pattern="[0-9]*"
+                maxLength={4}
+                value={digit}
+                onFocus={warmConnection}
+                onChange={(e) => handleDigitChange(idx, e.target.value)}
+                onKeyDown={(e) => handleKeyDown(idx, e)}
+                onPaste={handlePaste}
+                aria-label={`Code digit ${idx + 1}`}
+                placeholder="•"
+                tabIndex={codeError ? -1 : 0}
+                className={`glass-digit h-16 flex-1 max-w-[4.25rem] sm:h-24 sm:max-w-[5rem] rounded-2xl text-center font-mono text-3xl sm:text-5xl font-extrabold text-white placeholder:text-white/20 outline-none transition focus:border-cyan-300/80 focus:ring-2 focus:ring-cyan-300/30 ${
+                  loading ? "border-cyan-300/60 ring-2 ring-cyan-300/30 animate-pulse" : ""
+                } ${splitClass}`}
+              />
+            );
+          })}
+        </div>
+
+        {codeError && (
+          <button
+            type="button"
+            onClick={() => retryFromCodeError()}
+            className="invalid-code-pop absolute inset-0 mx-auto my-auto flex flex-col items-center justify-center gap-1 rounded-2xl border border-rose-400/55 bg-rose-950/75 px-5 py-3 text-center backdrop-blur-xl shadow-2xl shadow-rose-950/50 transition hover:bg-rose-950/85 active:scale-[0.98]"
+          >
+            <span className="inline-flex items-center gap-2 font-display text-sm sm:text-base font-extrabold tracking-wide text-rose-100">
+              <AlertCircle className="h-4.5 w-4.5 text-rose-300 shrink-0" />
+              <span>{codeError}</span>
+            </span>
+            <span className="text-[11px] font-semibold tracking-wider text-rose-200/75 uppercase">
+              Tap or type to retry
+            </span>
+          </button>
+        )}
+      </div>
+
+      {/* Paste Code Action */}
+      <div className="flex flex-col items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => void handlePasteButtonClick()}
+          disabled={loading}
+          className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-white/18 bg-white/8 px-4 py-1.5 text-xs font-bold tracking-wide text-white/85 transition hover:bg-white/14 hover:text-white active:scale-[0.97] disabled:opacity-45"
+        >
+          <ClipboardPaste className="h-3.5 w-3.5 text-cyan-300" />
+          <span>Paste Code</span>
+        </button>
+
+        {pasteNotice && (
+          <p className="text-[11px] font-medium text-amber-200/85">{pasteNotice}</p>
+        )}
       </div>
 
       <button
         type="button"
-        disabled={!codeComplete || loading}
+        disabled={!codeComplete || loading || Boolean(codeError)}
         onClick={() => void lookupCode(digits.join(""))}
         className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
@@ -449,7 +551,7 @@ export function ReceivePanel() {
           {loading ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin" />
-              <span>Unlocking Transfer...</span>
+              <span>Unlocking...</span>
             </>
           ) : (
             <>

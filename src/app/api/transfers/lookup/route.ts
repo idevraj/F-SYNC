@@ -45,7 +45,7 @@ export async function POST(request: Request) {
         await cleanupExpiredTransfers(supabase).catch(() => {});
       });
       return NextResponse.json(
-        { error: "Invalid or expired 4-digit code." },
+        { error: "Invalid / Expired Code" },
         { status: 404 }
       );
     }
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
         await cleanupExpiredTransfers(supabase).catch(() => {});
       });
       return NextResponse.json(
-        { error: "This transfer has expired and was deleted." },
+        { error: "Invalid / Expired Code" },
         { status: 410 }
       );
     }

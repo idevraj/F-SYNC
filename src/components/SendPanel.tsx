@@ -7,6 +7,7 @@ import {
   Copy,
   File as FileIcon,
   Loader2,
+  PlaneTakeoff,
   RotateCcw,
   Send,
   Trash2,
@@ -279,14 +280,14 @@ export function SendPanel() {
                 {selectedFile.name}
               </p>
               <p className="text-xs font-medium text-white/55">
-                {formatBytes(selectedFile.size)} • Uploading to Supabase
+                {formatBytes(selectedFile.size)} • F-SYNC Airline is taking off
               </p>
             </div>
           </div>
 
           <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 border border-amber-300/25 px-3 py-1 text-[11px] font-bold tracking-wider text-amber-200 uppercase">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            Rolling
+            <PlaneTakeoff className="h-3 w-3 animate-pulse" />
+            Takeoff
           </span>
         </div>
 
@@ -308,7 +309,7 @@ export function SendPanel() {
         </div>
 
         <TransferProgressBar
-          label="Encrypting & beaming file..."
+          label="F-SYNC Airline is taking off..."
           stats={uploadStats}
           variant="upload"
         />
@@ -516,7 +517,7 @@ export function SendPanel() {
 
       {uploading && (
         <TransferProgressBar
-          label="Uploading securely to Supabase..."
+          label="F-SYNC Airline is taking off..."
           stats={uploadStats}
           variant="upload"
         />
