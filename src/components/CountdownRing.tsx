@@ -5,23 +5,42 @@ import { EXPIRY_MS } from "@/lib/constants";
 
 interface CountdownRingProps {
   expiresAt: string;
+  durationMs?: number;
   onExpire?: () => void;
   compact?: boolean;
 }
 
+function formatCountdown(totalSeconds: number): string {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  }
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
 export function CountdownRing({
   expiresAt,
+  durationMs,
   onExpire,
   compact = false,
 }: CountdownRingProps) {
   const [remainingMs, setRemainingMs] = useState<number>(() =>
     Math.max(0, new Date(expiresAt).getTime() - Date.now())
   );
+  const [totalDurationMs, setTotalDurationMs] = useState<number>(() =>
+    Math.max(EXPIRY_MS, durationMs ?? 0, new Date(expiresAt).getTime() - Date.now())
+  );
   const expiredNotifiedRef = useRef(false);
 
   useEffect(() => {
     expiredNotifiedRef.current = false;
     const targetMs = new Date(expiresAt).getTime();
+    const initialRemaining = Math.max(0, targetMs - Date.now());
+    setTotalDurationMs(
+      Math.max(1000, durationMs ?? Math.max(EXPIRY_MS, initialRemaining))
+    );
 
     const tick = () => {
       const next = Math.max(0, targetMs - Date.now());
@@ -35,14 +54,13 @@ export function CountdownRing({
     tick();
     const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-  }, [expiresAt, onExpire]);
+  }, [expiresAt, durationMs, onExpire]);
 
   const totalSeconds = Math.ceil(remainingMs / 1000);
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  const formatted = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  const formatted = formatCountdown(totalSeconds);
+  const isLongDuration = totalSeconds >= 3600;
 
-  const progress = Math.min(1, Math.max(0, remainingMs / EXPIRY_MS));
+  const progress = Math.min(1, Math.max(0, remainingMs / Math.max(1, totalDurationMs)));
   const isUrgent = totalSeconds <= 90;
 
   const size = compact ? 52 : 68;
@@ -84,8 +102,14 @@ export function CountdownRing({
           />
         </svg>
         <span
-          className={`absolute font-mono font-bold tracking-tight tabular-nums ${
-            compact ? "text-xs" : "text-sm"
+          className={`absolute font-mono font-bold tracking-tight tabular-nums whitespace-nowrap ${
+            isLongDuration
+              ? compact
+                ? "text-[9px]"
+                : "text-[11px]"
+              : compact
+                ? "text-xs"
+                : "text-sm"
           } ${isUrgent ? "text-rose-300" : "text-white"}`}
         >
           {formatted}
@@ -97,7 +121,7 @@ export function CountdownRing({
           Auto-Delete In
         </p>
         <p
-          className={`font-mono text-lg font-extrabold tracking-tight tabular-nums ${
+          className={`font-mono text-lg font-extrabold tracking-tight tabular-nums whitespace-nowrap ${
             isUrgent ? "text-rose-300" : "text-amber-200"
           }`}
         >

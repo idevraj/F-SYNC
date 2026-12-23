@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowDownToLine, ArrowLeftRight, HardDrive, Send, Zap } from "lucide-react";
 import { LargeFileReceivePanel } from "./LargeFileReceivePanel";
 import { LargeFileSendPanel } from "./LargeFileSendPanel";
@@ -16,6 +16,36 @@ export function FSyncApp() {
   const [mode, setMode] = useState<Mode>("send");
   const [hasSwitchedMode, setHasSwitchedMode] = useState(false);
   const [pendingLargeFiles, setPendingLargeFiles] = useState<File[]>([]);
+  const [pendingReceiveCode, setPendingReceiveCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawCode = params.get("code")?.trim() ?? "";
+    const rawTier = params.get("tier")?.trim().toLowerCase() ?? "";
+    if (/^\d{4}$/.test(rawCode)) {
+      setPendingReceiveCode(rawCode);
+      setMode("receive");
+      if (rawTier === "large") {
+        setTier("large");
+      } else if (rawTier === "small") {
+        setTier("small");
+      }
+      window.history.replaceState(null, "", window.location.pathname);
+    }
+  }, []);
+
+  const consumePendingReceiveCode = useCallback(() => {
+    setPendingReceiveCode(null);
+  }, []);
+
+  const switchTierWithCode = useCallback((nextTier: TransferTier, code: string) => {
+    setPendingReceiveCode(code);
+    setHasSwitchedTier(true);
+    setHasSwitchedMode(false);
+    setMode("receive");
+    setTier(nextTier);
+  }, []);
 
   const handleModeChange = (nextMode: Mode) => {
     if (nextMode === mode) return;
@@ -44,6 +74,28 @@ export function FSyncApp() {
   const consumePendingLargeFiles = useCallback(() => {
     setPendingLargeFiles([]);
   }, []);
+
+  const handleSwitchToLarge = useCallback(
+    (code?: string) => {
+      if (code) {
+        switchTierWithCode("large", code);
+      } else {
+        switchToTier("large");
+      }
+    },
+    [switchTierWithCode, switchToTier]
+  );
+
+  const handleSwitchToSmall = useCallback(
+    (code?: string) => {
+      if (code) {
+        switchTierWithCode("small", code);
+      } else {
+        switchToTier("small");
+      }
+    },
+    [switchTierWithCode, switchToTier]
+  );
 
   const tierAnimClass = !hasSwitchedTier
     ? ""
@@ -90,7 +142,7 @@ export function FSyncApp() {
               key={`sub-${tier}`}
               className="smooth-stage-enter mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase"
             >
-              {isLarge ? "Share 10 GB+ Files • Live Stream" : "4-Digit Drop • 10m Expiry"}
+              {isLarge ? "Share up to 500 MB • Cloud Stream" : "4-Digit Drop • 10m–24h Expiry"}
             </p>
           </header>
 
@@ -108,7 +160,7 @@ export function FSyncApp() {
               {isLarge ? (
                 <>
                   <HardDrive className="h-3.5 w-3.5 text-cyan-300" />
-                  <span>Large Files (10 GB+)</span>
+                  <span>Large Files (500 MB)</span>
                 </>
               ) : (
                 <>
@@ -119,7 +171,7 @@ export function FSyncApp() {
               <span className="h-3.5 w-px bg-white/20" />
               <span className="inline-flex items-center gap-1 font-mono text-[11px] text-white/65 group-hover:text-white">
                 <ArrowLeftRight className="h-3 w-3 transition-transform duration-300 group-hover:rotate-180" />
-                <span>{isLarge ? "Small Files" : "Share 10 GB+"}</span>
+                <span>{isLarge ? "Small Files" : "Up to 500 MB"}</span>
               </span>
             </button>
           </div>
@@ -173,7 +225,11 @@ export function FSyncApp() {
                 mode === "send" ? (
                   <SendPanel onSwitchToLargeWithFiles={handleSwitchToLargeWithFiles} />
                 ) : (
-                  <ReceivePanel onSwitchToLarge={() => switchToTier("large")} />
+                  <ReceivePanel
+                    initialCode={pendingReceiveCode}
+                    onConsumeInitialCode={consumePendingReceiveCode}
+                    onSwitchToLarge={handleSwitchToLarge}
+                  />
                 )
               ) : mode === "send" ? (
                 <LargeFileSendPanel
@@ -181,7 +237,11 @@ export function FSyncApp() {
                   onConsumeInitialFiles={consumePendingLargeFiles}
                 />
               ) : (
-                <LargeFileReceivePanel onSwitchToSmall={() => switchToTier("small")} />
+                <LargeFileReceivePanel
+                  initialCode={pendingReceiveCode}
+                  onConsumeInitialCode={consumePendingReceiveCode}
+                  onSwitchToSmall={handleSwitchToSmall}
+                />
               )}
             </div>
           </div>

@@ -104,7 +104,7 @@ export async function POST(request: Request) {
       return NextResponse.json({
         mode: "r2",
         code: data.code,
-        expiresAt: data.expires_at,
+        expiresAt: r2Meta.ready ? data.expires_at : null,
         totalSize: r2Meta.totalSize,
         ready: r2Meta.ready,
         files: filesWithUrls,

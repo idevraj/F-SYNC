@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api-response";
-import { EXPIRY_MS } from "@/lib/constants";
+import { clampExpiryMinutes } from "@/lib/constants";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 interface ConfirmBody {
   id?: unknown;
   deleteToken?: unknown;
+  expiryMinutes?: unknown;
 }
 
 export async function POST(request: Request) {
@@ -22,7 +23,8 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseAdmin();
-    const freshExpiry = new Date(Date.now() + EXPIRY_MS).toISOString();
+    const expiryMinutes = clampExpiryMinutes(body.expiryMinutes);
+    const freshExpiry = new Date(Date.now() + expiryMinutes * 60_000).toISOString();
 
     const { data, error } = await supabase
       .from("transfers")

@@ -2,7 +2,12 @@ import crypto from "node:crypto";
 import { NextResponse, after } from "next/server";
 import { handleApiError } from "@/lib/api-response";
 import { cleanupExpiredTransfers, sanitizeFileName } from "@/lib/cleanup";
-import { EXPIRY_MS, MAX_FILE_SIZE_BYTES, STORAGE_BUCKET, formatBytes } from "@/lib/constants";
+import {
+  MAX_FILE_SIZE_BYTES,
+  STORAGE_BUCKET,
+  clampExpiryMinutes,
+  formatBytes,
+} from "@/lib/constants";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import {
   MAX_R2_TRANSFER_BYTES,
@@ -27,6 +32,7 @@ interface RawFileInput {
 interface InitBody extends RawFileInput {
   mode?: unknown;
   files?: unknown;
+  expiryMinutes?: unknown;
 }
 
 function generateFourDigitCode(): string {
@@ -110,7 +116,7 @@ export async function POST(request: Request) {
 
     if (isR2 && totalSize > MAX_R2_TRANSFER_BYTES) {
       return NextResponse.json(
-        { error: `Total size exceeds the ${formatBytes(MAX_R2_TRANSFER_BYTES)} R2 free-tier cap.` },
+        { error: `Total size exceeds the ${formatBytes(MAX_R2_TRANSFER_BYTES)} limit.` },
         { status: 413 }
       );
     }
@@ -124,7 +130,12 @@ export async function POST(request: Request) {
 
     const supabase = getSupabaseAdmin();
     const deleteToken = crypto.randomBytes(24).toString("hex");
-    const expiresAt = new Date(Date.now() + EXPIRY_MS).toISOString();
+    const expiryMinutes = clampExpiryMinutes(body?.expiryMinutes);
+    // R2 uses a 2h upload-grace window during active upload; 10m timer starts only after r2-complete
+    const r2UploadGraceMs = 2 * 60 * 60 * 1000;
+    const expiresAt = new Date(
+      Date.now() + (isR2 ? r2UploadGraceMs : expiryMinutes * 60_000)
+    ).toISOString();
     const batchId = crypto.randomUUID();
 
     const entries: ManifestFileEntry[] = files.map((f, idx) => ({
@@ -249,7 +260,7 @@ export async function POST(request: Request) {
         code: inserted.code,
         mode: "r2",
         deleteToken,
-        expiresAt: inserted.expires_at,
+        expiresAt: null,
         files: presignedUploads,
       });
     }

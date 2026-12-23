@@ -32,10 +32,16 @@ import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
 type FileReceiveStatus = "waiting" | "saving" | "saved";
 
 interface LargeFileReceivePanelProps {
-  onSwitchToSmall?: () => void;
+  initialCode?: string | null;
+  onConsumeInitialCode?: () => void;
+  onSwitchToSmall?: (code?: string) => void;
 }
 
-export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanelProps) {
+export function LargeFileReceivePanel({
+  initialCode,
+  onConsumeInitialCode,
+  onSwitchToSmall,
+}: LargeFileReceivePanelProps) {
   const [digits, setDigits] = useState<string[]>(["", "", "", ""]);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lookupAbortRef = useRef<AbortController | null>(null);
@@ -43,6 +49,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
   const liveChannelRef = useRef<ReturnType<typeof createR2LiveChannel> | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const warmedRef = useRef(false);
+  const autoSwitchedRef = useRef(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +105,16 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code }),
       });
+      if (res.status === 404 || res.status === 410) {
+        stopPolling();
+        liveChannelRef.current?.destroy();
+        liveChannelRef.current = null;
+        setActiveCode(null);
+        setManifestFiles([]);
+        setUploadReady(false);
+        setCodeError("Invalid / Expired Code");
+        return true;
+      }
       if (!res.ok) return false;
       const data = await res.json();
       if (data.mode === "r2" && data.ready === true) {
@@ -120,7 +137,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
       files: R2FileMeta[],
       total: number,
       ready: boolean,
-      expiry: string
+      expiry: string | null
     ) => {
       liveChannelRef.current?.destroy();
       stopPolling();
@@ -205,6 +222,11 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         }
 
         if (data.mode !== "r2") {
+          if (autoSwitchedRef.current && onSwitchToSmall) {
+            autoSwitchedRef.current = false;
+            onSwitchToSmall(fullCode);
+            return;
+          }
           setWrongTierHint(true);
           setCodeError("Small File Code");
           return;
@@ -221,7 +243,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
           files,
           total,
           data.ready === true,
-          data.expiresAt
+          typeof data.expiresAt === "string" ? data.expiresAt : null
         );
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
@@ -232,7 +254,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
         }
       }
     },
-    [attachSession]
+    [attachSession, onSwitchToSmall]
   );
 
   const handleDownload = async () => {
@@ -326,7 +348,16 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
     }
   };
 
+  useEffect(() => {
+    if (!initialCode || !/^\d{4}$/.test(initialCode)) return;
+    autoSwitchedRef.current = true;
+    setDigits(initialCode.split(""));
+    onConsumeInitialCode?.();
+    void lookupCode(initialCode);
+  }, [initialCode, onConsumeInitialCode, lookupCode]);
+
   const retryFromCodeError = useCallback((initialDigit = "") => {
+    autoSwitchedRef.current = false;
     setCodeError(null);
     setWrongTierHint(false);
     setError(null);
@@ -400,6 +431,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
 
   const handleDigitChange = (index: number, raw: string) => {
     warmConnection();
+    autoSwitchedRef.current = false;
     const clean = raw.replace(/\D/g, "");
     setError(null);
     setCodeError(null);
@@ -623,7 +655,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
               stoppedAt={transferStoppedAt}
               label="Transfer Time"
             />
-          ) : expiresAt ? (
+          ) : uploadReady && expiresAt ? (
             <CountdownRing
               expiresAt={expiresAt}
               compact
@@ -634,7 +666,7 @@ export function LargeFileReceivePanel({ onSwitchToSmall }: LargeFileReceivePanel
             />
           ) : (
             <span className="text-xs font-semibold text-white/65">
-              Waiting for upload...
+              10m timer starts after upload
             </span>
           )}
 

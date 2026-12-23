@@ -2,9 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Check,
   CloudUpload,
-  Copy,
   File as FileIcon,
   Loader2,
   Lock,
@@ -25,10 +23,11 @@ import { createSpeedTracker } from "@/lib/transfer-progress";
 import { CountdownRing } from "./CountdownRing";
 import { ElapsedTimer } from "./ElapsedTimer";
 import { HeartbeatStatusBar } from "./HeartbeatStatusBar";
+import { ShareCodeActions } from "./ShareCodeActions";
 import { type ReelDirection, SlotDigitBubble } from "./SlotDigitBubble";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
 
-const MAX_R2_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
+const MAX_R2_BYTES = 500 * 1024 * 1024; // 500 MB max for Larger File sharing
 
 type SendPhase = "uploading" | "finalizing" | "ready" | "error";
 type FileItemStatus = "queued" | "sending" | "done";
@@ -37,7 +36,7 @@ interface LockedSessionMeta {
   id: string;
   code: string;
   deleteToken: string;
-  expiresAt: string;
+  expiresAt: string | null;
   files: File[];
   totalSize: number;
 }
@@ -80,7 +79,6 @@ export function LargeFileSendPanel({
   const [reelDirections, setReelDirections] = useState<
     [ReelDirection, ReelDirection, ReelDirection, ReelDirection]
   >(["down", "up", "down", "up"]);
-  const [copied, setCopied] = useState(false);
 
   const [fileStatuses, setFileStatuses] = useState<FileItemStatus[]>([]);
   const [currentFileIdx, setCurrentFileIdx] = useState(0);
@@ -168,7 +166,7 @@ export function LargeFileSendPanel({
 
     const total = merged.reduce((s, f) => s + f.size, 0);
     if (total > MAX_R2_BYTES) {
-      setError(`Total size exceeds the ${formatBytes(MAX_R2_BYTES)} R2 free-tier limit.`);
+      setError(`Total size exceeds the ${formatBytes(MAX_R2_BYTES)} limit.`);
       return;
     }
 
@@ -216,7 +214,7 @@ export function LargeFileSendPanel({
         id: data.id,
         code: data.code,
         deleteToken: data.deleteToken,
-        expiresAt: data.expiresAt,
+        expiresAt: null,
         files: filesSnapshot,
         totalSize,
       };
@@ -372,17 +370,6 @@ export function LargeFileSendPanel({
     setExpiredNotice(true);
   }, [lockedSession, cleanupRemoteSession]);
 
-  const handleCopyCode = async () => {
-    if (!lockedSession) return;
-    try {
-      await navigator.clipboard.writeText(lockedSession.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
-
   if (lockedSession) {
     const digits = lockedSession.code.split("");
     const isUploading = phase === "uploading" || phase === "finalizing";
@@ -480,23 +467,7 @@ export function LargeFileSendPanel({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={handleCopyCode}
-            className="inline-flex min-h-[38px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-1.5 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98]"
-          >
-            {copied ? (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-300" />
-                <span className="text-emerald-200">Code Copied</span>
-              </>
-            ) : (
-              <>
-                <Copy className="h-3.5 w-3.5 text-amber-200" />
-                <span>Copy 4-Digit Code</span>
-              </>
-            )}
-          </button>
+          <ShareCodeActions code={lockedSession.code} tier="large" />
         </div>
 
         {/* Upload Telemetry Bar */}
@@ -518,21 +489,26 @@ export function LargeFileSendPanel({
 
         {/* Bottom Timer & Actions Row */}
         <div className="glass-subcard rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-          {isReady ? (
+          {isReady && lockedSession.expiresAt ? (
             <CountdownRing
               expiresAt={lockedSession.expiresAt}
               compact
               onExpire={handleAutoExpire}
             />
           ) : (
-            transferStartedAt && (
-              <ElapsedTimer
-                running={isUploading}
-                startedAt={transferStartedAt}
-                stoppedAt={transferStoppedAt}
-                label="Upload Time"
-              />
-            )
+            <div className="flex flex-col gap-0.5">
+              {transferStartedAt && (
+                <ElapsedTimer
+                  running={isUploading}
+                  startedAt={transferStartedAt}
+                  stoppedAt={transferStoppedAt}
+                  label="Upload Time"
+                />
+              )}
+              <span className="text-[10px] font-semibold tracking-wider text-amber-200/75 uppercase">
+                10m timer starts after upload
+              </span>
+            </div>
           )}
 
           <div className="flex items-center gap-2 ml-auto">
@@ -631,7 +607,7 @@ export function LargeFileSendPanel({
           {selectedFiles.length > 0 ? "Add more large files" : "Drop large files here"}
         </p>
         <p className="mt-1 text-xs sm:text-sm font-medium text-white/50">
-          Share 10 GB+ files • Works on 4G/5G & Wi-Fi
+          Share up to {formatBytes(MAX_R2_BYTES)} • Works on 4G/5G & Wi-Fi
         </p>
       </div>
 

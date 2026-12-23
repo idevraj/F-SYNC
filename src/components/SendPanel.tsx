@@ -3,9 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  Check,
+  Clock,
   CloudUpload,
-  Copy,
   File as FileIcon,
   HardDrive,
   Loader2,
@@ -15,12 +14,21 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { MAX_FILE_SIZE_BYTES, formatBytes, formatSpeed } from "@/lib/constants";
+import {
+  EXPIRY_MINUTES,
+  MAX_FILE_SIZE_BYTES,
+  SMALL_EXPIRY_OPTIONS,
+  formatBytes,
+  formatSpeed,
+} from "@/lib/constants";
 import { MAX_FILES_PER_TRANSFER } from "@/lib/transfer-manifest";
 import { createSpeedTracker } from "@/lib/transfer-progress";
 import { CountdownRing } from "./CountdownRing";
+import { ShareCodeActions } from "./ShareCodeActions";
 import { type ReelDirection, SlotDigitBubble } from "./SlotDigitBubble";
 import { TransferProgressBar, type TransferStats } from "./TransferProgressBar";
+
+const MAX_LARGE_FILE_BYTES = 500 * 1024 * 1024; // 500 MB Large File cap
 
 interface ActiveFileMeta {
   name: string;
@@ -34,6 +42,7 @@ interface ActiveTransfer {
   fileSize: number;
   files?: ActiveFileMeta[];
   expiresAt: string;
+  durationMs?: number;
   deleteToken: string;
   uploadSummary?: {
     avgSpeedBps: number;
@@ -129,7 +138,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
   >(["down", "up", "down", "up"]);
   const [skipRollAnimation, setSkipRollAnimation] = useState(false);
   const [lockedReels, setLockedReels] = useState(0);
-  const [copied, setCopied] = useState(false);
+  const [expiryMinutes, setExpiryMinutes] = useState<number>(EXPIRY_MINUTES);
   const [expiredNotice, setExpiredNotice] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -186,6 +195,12 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
     }
 
     const totalBytes = merged.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes > MAX_LARGE_FILE_BYTES) {
+      setError(
+        `${formatBytes(totalBytes)} exceeds the ${formatBytes(MAX_LARGE_FILE_BYTES)} maximum file transfer limit.`
+      );
+      return;
+    }
     if (totalBytes > MAX_FILE_SIZE_BYTES) {
       setOversizedSuggestion({ files: merged, totalBytes });
       return;
@@ -233,6 +248,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          expiryMinutes,
           files: selectedFiles.map((f) => ({
             fileName: f.name,
             fileSize: f.size,
@@ -296,6 +312,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         body: JSON.stringify({
           id: initData.id,
           deleteToken: initData.deleteToken,
+          expiryMinutes,
         }),
       });
 
@@ -312,6 +329,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         fileSize: confirmData.fileSize,
         files: selectedFiles.map((f) => ({ name: f.name, size: f.size })),
         expiresAt: confirmData.expiresAt,
+        durationMs: expiryMinutes * 60_000,
         deleteToken: initData.deleteToken,
         uploadSummary: {
           avgSpeedBps: tracker.getAverageSpeedBps(totalSelectedBytes),
@@ -364,17 +382,6 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
     setActiveTransfer(null);
     setExpiredNotice(true);
   }, [activeTransfer, purgeTransfer]);
-
-  const handleCopyCode = async () => {
-    if (!activeTransfer) return;
-    try {
-      await navigator.clipboard.writeText(activeTransfer.code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      setCopied(false);
-    }
-  };
 
   const handleReelLocked = useCallback(() => {
     setLockedReels((prev) => Math.min(4, prev + 1));
@@ -554,30 +561,13 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
             ))}
           </div>
 
-          <div className="flex justify-center pt-1">
-            <button
-              type="button"
-              onClick={handleCopyCode}
-              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2 text-xs font-bold tracking-wide text-white transition hover:bg-white/15 active:scale-[0.98]"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-300" />
-                  <span className="text-emerald-200">Code Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5 text-amber-200" />
-                  <span>Copy 4-Digit Code</span>
-                </>
-              )}
-            </button>
-          </div>
+          <ShareCodeActions code={activeTransfer.code} tier="small" />
         </div>
 
         <div className="smooth-item-3 glass-subcard rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4">
           <CountdownRing
             expiresAt={activeTransfer.expiresAt}
+            durationMs={activeTransfer.durationMs}
             onExpire={handleAutoExpire}
           />
 
@@ -618,7 +608,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
     <div className="flex flex-col">
       {expiredNotice && (
         <div className="smooth-stage-enter mb-5 rounded-2xl border border-amber-300/25 bg-amber-400/10 px-4 py-3 text-xs sm:text-sm font-medium text-amber-100">
-          Your previous 10-minute transfer expired and was automatically purged from the database.
+          Your previous transfer expired and was automatically purged from the database.
         </div>
       )}
 
@@ -647,7 +637,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
                     {formatBytes(oversizedSuggestion.totalBytes)} exceeds the 50 MB small-file limit
                   </p>
                   <p className="text-[11px] leading-snug font-medium text-cyan-200/80">
-                    Share 10 GB+ files in Large File Transfer.
+                    Share up to 500 MB in Large File Transfer.
                   </p>
                 </div>
               </div>
@@ -663,7 +653,7 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
                   }}
                   className="shrink-0 inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-300 to-sky-400 px-3.5 py-2 text-xs font-extrabold text-slate-950 shadow-md transition hover:brightness-110 active:scale-[0.97]"
                 >
-                  <span>Use Large Files (10 GB+)</span>
+                  <span>Use Large Files (500 MB)</span>
                   <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -778,11 +768,40 @@ export function SendPanel({ onSwitchToLargeWithFiles }: SendPanelProps) {
         </div>
       </div>
 
+      {/* Expiry Timer Selector (10m default, up to 24h) */}
+      <div className="mt-4 glass-subcard rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-white/65 uppercase px-1">
+          <Clock className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+          <span>Auto-Delete Timer</span>
+        </span>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {SMALL_EXPIRY_OPTIONS.map((opt) => {
+            const active = expiryMinutes === opt.minutes;
+            return (
+              <button
+                key={opt.minutes}
+                type="button"
+                disabled={uploading}
+                onClick={() => setExpiryMinutes(opt.minutes)}
+                className={`min-h-[30px] rounded-xl px-2.5 py-1 font-mono text-[11px] font-bold transition active:scale-[0.96] disabled:opacity-50 ${
+                  active
+                    ? "border border-amber-300/60 bg-amber-400/20 text-amber-100 shadow-sm"
+                    : "border border-white/12 bg-white/[0.04] text-white/65 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <button
         type="button"
         disabled={selectedFiles.length === 0 || uploading}
         onClick={handleUpload}
-        className="mt-5 w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+        className="mt-4 w-full min-h-[48px] relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-300 via-orange-400 to-fuchsia-500 px-5 py-3.5 sm:px-6 sm:py-4 font-display text-sm sm:text-base font-extrabold tracking-wide text-slate-950 shadow-xl shadow-orange-950/40 transition-all duration-200 hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
       >
         <span className="relative z-10 flex items-center justify-center gap-2">
           <Send className="h-5 w-5" />

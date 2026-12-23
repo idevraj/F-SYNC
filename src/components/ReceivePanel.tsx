@@ -95,14 +95,21 @@ async function downloadSingleFileStreamed(
 }
 
 interface ReceivePanelProps {
-  onSwitchToLarge?: () => void;
+  initialCode?: string | null;
+  onConsumeInitialCode?: () => void;
+  onSwitchToLarge?: (code?: string) => void;
 }
 
-export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
+export function ReceivePanel({
+  initialCode,
+  onConsumeInitialCode,
+  onSwitchToLarge,
+}: ReceivePanelProps) {
   const [digits, setDigits] = useState<string[]>(["", "", "", ""]);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lookupAbortRef = useRef<AbortController | null>(null);
   const warmedRef = useRef(false);
+  const autoSwitchedRef = useRef(false);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloadDone, setDownloadDone] = useState(false);
@@ -157,6 +164,11 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
 
       if (data.mode === "r2" || data.mode === "p2p") {
         setFound(null);
+        if (autoSwitchedRef.current && onSwitchToLarge) {
+          autoSwitchedRef.current = false;
+          onSwitchToLarge(fullCode);
+          return;
+        }
         setWrongTierHint(true);
         setCodeError("Large File Code");
         return;
@@ -185,9 +197,17 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [onSwitchToLarge]);
 
+  useEffect(() => {
+    if (!initialCode || !/^\d{4}$/.test(initialCode)) return;
+    autoSwitchedRef.current = true;
+    setDigits(initialCode.split(""));
+    onConsumeInitialCode?.();
+    void lookupCode(initialCode);
+  }, [initialCode, onConsumeInitialCode, lookupCode]);
   const retryFromCodeError = useCallback((initialDigit = "") => {
+    autoSwitchedRef.current = false;
     setCodeError(null);
     setWrongTierHint(false);
     setError(null);
@@ -260,6 +280,7 @@ export function ReceivePanel({ onSwitchToLarge }: ReceivePanelProps) {
 
   const handleDigitChange = (index: number, raw: string) => {
     warmConnection();
+    autoSwitchedRef.current = false;
     const clean = raw.replace(/\D/g, "");
     setError(null);
     setCodeError(null);
