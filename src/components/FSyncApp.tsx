@@ -1,9 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowDownToLine, ArrowLeftRight, HardDrive, Send, Zap } from "lucide-react";
+import { DeveloperFooter } from "./DeveloperFooter";
 import { LargeFileReceivePanel } from "./LargeFileReceivePanel";
 import { LargeFileSendPanel } from "./LargeFileSendPanel";
+import { PwaManager } from "./PwaManager";
 import { ReceivePanel } from "./ReceivePanel";
 import { SendPanel } from "./SendPanel";
 
@@ -23,6 +26,7 @@ export function FSyncApp() {
     const params = new URLSearchParams(window.location.search);
     const rawCode = params.get("code")?.trim() ?? "";
     const rawTier = params.get("tier")?.trim().toLowerCase() ?? "";
+    const rawMode = params.get("mode")?.trim().toLowerCase() ?? "";
     if (/^\d{4}$/.test(rawCode)) {
       setPendingReceiveCode(rawCode);
       setMode("receive");
@@ -31,6 +35,9 @@ export function FSyncApp() {
       } else if (rawTier === "small") {
         setTier("small");
       }
+      window.history.replaceState(null, "", window.location.pathname);
+    } else if (rawMode === "receive" || rawMode === "send") {
+      setMode(rawMode);
       window.history.replaceState(null, "", window.location.pathname);
     }
   }, []);
@@ -133,11 +140,21 @@ export function FSyncApp() {
           PC (>= lg): Left = Centered Header + Tier Button; Right = Centered GlassUI Panel */}
       <div className="relative z-10 mx-auto my-auto w-full max-w-md sm:max-w-xl lg:max-w-6xl flex flex-col lg:grid lg:grid-cols-[minmax(0,0.92fr)_minmax(0,1.08fr)] lg:items-center lg:gap-14">
         <div className="contents lg:col-start-1 lg:flex lg:flex-col lg:items-center lg:justify-center lg:text-center lg:gap-5">
-          {/* Brand Title */}
+          {/* Brand Title + Logo */}
           <header className="order-1 mb-4 sm:mb-6 lg:mb-0 flex flex-col items-center text-center">
-            <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent">
-              F-SYNC
-            </h1>
+            <div className="flex items-center justify-center gap-3 sm:gap-4">
+              <Image
+                src="/icons/icon-192.png"
+                alt="F-SYNC logo"
+                width={52}
+                height={52}
+                priority
+                className="h-10 w-10 sm:h-13 sm:w-13 lg:h-14 lg:w-14 rounded-2xl shadow-lg shadow-black/50 ring-1 ring-white/15"
+              />
+              <h1 className="whitespace-nowrap font-display text-4xl sm:text-6xl lg:text-6xl xl:text-7xl font-extrabold tracking-[-0.04em] bg-gradient-to-br from-white via-amber-100 to-orange-300 bg-clip-text text-transparent">
+                F-SYNC
+              </h1>
+            </div>
             <p
               key={`sub-${tier}`}
               className="smooth-stage-enter mt-1.5 lg:mt-3 font-mono text-xs sm:text-sm font-semibold tracking-widest text-white/55 uppercase"
@@ -147,7 +164,7 @@ export function FSyncApp() {
           </header>
 
           {/* One-Click Tier Toggle Button: Upper side of panel on Phone; Left side below texts on PC */}
-          <div className="order-2 mb-3.5 sm:mb-4 lg:mb-0 flex justify-center">
+          <div className="order-2 mb-3.5 sm:mb-4 lg:mb-0 flex flex-col items-center gap-2.5">
             <button
               type="button"
               onClick={() => switchToTier(isLarge ? "small" : "large")}
@@ -174,6 +191,7 @@ export function FSyncApp() {
                 <span>{isLarge ? "Small Files" : "Up to 500 MB"}</span>
               </span>
             </button>
+            <PwaManager />
           </div>
         </div>
 
@@ -247,6 +265,8 @@ export function FSyncApp() {
           </div>
         </main>
       </div>
+
+      <DeveloperFooter />
     </div>
   );
 }
